@@ -597,7 +597,11 @@ impl AtomicPosition {
     }
 
     pub(crate) fn dec(&self, delta: u64) {
-        self.pos.fetch_sub(delta, Ordering::SeqCst);
+        let _ = self
+            .pos
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                Some(current.saturating_sub(delta))
+            });
     }
 
     pub(crate) fn set(&self, pos: u64) {
