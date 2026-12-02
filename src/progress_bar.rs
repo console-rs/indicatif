@@ -251,6 +251,8 @@ impl ProgressBar {
     }
 
     /// Decrease the position of the progress bar by `delta`
+    ///
+    /// The position stops at zero when `delta` is larger than the current position.
     pub fn dec(&self, delta: u64) {
         self.pos.dec(delta);
         let now = Instant::now();
@@ -827,6 +829,23 @@ mod tests {
         pb.inc(2);
         let pos = pb.position();
         assert_eq!(pos, 2);
+    }
+
+    #[test]
+    fn dec_saturates_at_zero() {
+        let pb = ProgressBar::hidden();
+        pb.set_length(10);
+        pb.set_position(3);
+        pb.dec(1);
+        assert_eq!(pb.position(), 2);
+
+        // Decreasing by more than the current position must stop at zero.
+        // Wrapping here used to jump the bar to just below `u64::MAX`.
+        pb.dec(5);
+        assert_eq!(pb.position(), 0);
+
+        pb.dec(1);
+        assert_eq!(pb.position(), 0);
     }
 
     #[test]
