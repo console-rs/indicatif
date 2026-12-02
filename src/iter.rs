@@ -129,6 +129,10 @@ impl<S, T: Iterator<Item = S>> Iterator for ProgressBarIter<T> {
 
         item
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.it.size_hint()
+    }
 }
 
 impl<T: ExactSizeIterator> ExactSizeIterator for ProgressBarIter<T> {
@@ -456,6 +460,22 @@ mod test {
     use crate::iter::{ProgressBarIter, ProgressIterator};
     use crate::progress_bar::ProgressBar;
     use crate::ProgressStyle;
+
+    #[test]
+    fn wrapped_iterators_preserve_size_hints() {
+        let mut exact = (0..5).progress_with(ProgressBar::hidden());
+        assert_eq!(exact.size_hint(), (5, Some(5)));
+        assert_eq!(exact.next(), Some(0));
+        assert_eq!(exact.next_back(), Some(4));
+        assert_eq!(exact.size_hint(), (3, Some(3)));
+
+        let filtered = (0..5).filter(|n| n % 2 == 0);
+        let hint = filtered.size_hint();
+        assert_eq!(
+            filtered.progress_with(ProgressBar::hidden()).size_hint(),
+            hint
+        );
+    }
 
     #[test]
     fn it_can_wrap_an_iterator() {
