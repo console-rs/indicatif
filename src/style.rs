@@ -595,6 +595,14 @@ impl FromStr for Template {
 
                     (Width, None)
                 }
+                // Width and precision are limited to `u16`, like the arguments of Rust's own
+                // formatting machinery; anything larger can't be parsed or rendered.
+                (st @ (Align | Width), c @ '0'..='9') if !fits_u16(&buf, c) => {
+                    return Err(TemplateError {
+                        state: st,
+                        next: Some(c),
+                    })
+                }
                 (Align, c @ '0'..='9') => (Width, Some(c)),
                 (Align | Width, '!') => {
                     if let Some(TemplatePart::Placeholder { truncate, .. }) = parts.last_mut() {
@@ -609,6 +617,12 @@ impl FromStr for Template {
                 // A dot is ambiguous until the next character: digits mean precision,
                 // while anything else starts the first style.
                 (Dot, '}') => (Literal, None),
+                (st @ (Dot | Precision), c @ '0'..='9') if !fits_u16(&buf, c) => {
+                    return Err(TemplateError {
+                        state: st,
+                        next: Some(c),
+                    })
+                }
                 (Dot, c @ '0'..='9') => (Precision, Some(c)),
                 (Dot, c) => (FirstStyle, Some(c)),
                 (Precision, '}') => (Literal, None),
@@ -699,6 +713,16 @@ impl FromStr for Template {
             _ => Err(TemplateError { state, next: None }),
         }
     }
+}
+
+/// Whether appending the digit `c` to the digits in `buf` still fits in a `u16`.
+fn fits_u16(buf: &str, c: char) -> bool {
+    let digit = c.to_digit(10).unwrap() as u16;
+    buf.parse::<u16>()
+        .unwrap_or(0)
+        .checked_mul(10)
+        .and_then(|n| n.checked_add(digit))
+        .is_some()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1221,6 +1245,45 @@ mod tests {
         assert!(ProgressStyle::with_template("Log {").is_err());
         assert!(ProgressStyle::with_template("{").is_err());
         assert!(ProgressStyle::with_template("{unclosed").is_err());
+    }
+
+    #[test]
+    fn test_expand_template_out_of_range_numbers() {
+        assert_eq!(
+            Template::from_str("{msg:65536}").unwrap_err(),
+            TemplateError {
+                state: State::Width,
+                next: Some('6'),
+            }
+        );
+        assert_eq!(
+            Template::from_str("{msg:>99999}").unwrap_err(),
+            TemplateError {
+                state: State::Width,
+                next: Some('9'),
+            }
+        );
+        assert_eq!(
+            Template::from_str("{percent:.65536}").unwrap_err(),
+            TemplateError {
+                state: State::Precision,
+                next: Some('6'),
+            }
+        );
+        assert_eq!(
+            Template::from_str("{percent:3.99999999999999999999999}").unwrap_err(),
+            TemplateError {
+                state: State::Precision,
+                next: Some('9'),
+            }
+        );
+        assert!(ProgressStyle::with_template("{bar:70000}").is_err());
+        assert!(ProgressStyle::with_template("{percent:.70000}").is_err());
+
+        // The largest values are still accepted, leading zeros included.
+        assert!(Template::from_str("{msg:65535}").is_ok());
+        assert!(Template::from_str("{msg:0000065535}").is_ok());
+        assert!(Template::from_str("{percent:.65535}").is_ok());
     }
 
     #[test]
