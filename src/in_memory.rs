@@ -29,6 +29,17 @@ impl InMemoryTerm {
         *state = InMemoryTermState::new(state.height, state.width);
     }
 
+    /// Resizes the terminal the way most terminal emulators do: lines that wrapped are
+    /// re-wrapped at the new width, and the cursor stays on the text it was on.
+    ///
+    /// Only the text is kept, not its formatting.
+    pub fn resize(&self, rows: u16, cols: u16) {
+        assert!(rows > 0, "rows must be > 0");
+        assert!(cols > 0, "cols must be > 0");
+        let mut state = self.state.lock().unwrap();
+        state.resize(rows, cols);
+    }
+
     pub fn contents(&self) -> String {
         let state = self.state.lock().unwrap();
 
@@ -211,6 +222,89 @@ impl InMemoryTermState {
 
     pub(crate) fn write_str(&mut self, s: &str) -> std::io::Result<()> {
         self.parser.write_all(s.as_bytes())
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) {
+        let screen = self.parser.screen();
+        let (cursor_row, cursor_col) = screen.cursor_position();
+
+        // Join the rows that wrapped into logical lines. A cell is `None` when it is the
+        // second half of a wide character.
+        let mut lines: Vec<Vec<Option<String>>> = vec![];
+        let mut line = vec![];
+        let mut cursor = (0, 0);
+        for row in 0..self.height {
+            if row == cursor_row {
+                cursor = (lines.len(), line.len() + usize::from(cursor_col));
+            }
+            for col in 0..self.width {
+                let cell = screen.cell(row, col).unwrap();
+                line.push(match cell.is_wide_continuation() {
+                    true => None,
+                    false => Some(cell.contents().to_owned()),
+                });
+            }
+            if !screen.row_wrapped(row) {
+                lines.push(std::mem::take(&mut line));
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+
+        // Trim the blanks a line ends with, but not those before the cursor, and the blank
+        // lines below the cursor.
+        for (i, line) in lines.iter_mut().enumerate() {
+            let keep = if i == cursor.0 { cursor.1 } else { 0 };
+            while line.len() > keep && line.last().is_some_and(|c| c.as_deref() == Some("")) {
+                line.pop();
+            }
+        }
+        while lines.len() > cursor.0 + 1 && lines.last().is_some_and(Vec::is_empty) {
+            lines.pop();
+        }
+
+        // Write the lines to a terminal tall enough to hold them all, to learn where the
+        // cursor lands and how many rows the lines take.
+        let feed = |parser: &mut Parser| {
+            let mut at = (0, 0);
+            for (i, line) in lines.iter().enumerate() {
+                if i > 0 {
+                    parser.process(b"\r\n");
+                }
+                for (j, cell) in line.iter().enumerate() {
+                    if (i, j) == cursor {
+                        at = parser.screen().cursor_position();
+                    }
+                    match cell.as_deref() {
+                        Some("") => parser.process(b" "),
+                        Some(s) => parser.process(s.as_bytes()),
+                        None => {}
+                    }
+                }
+                if (i, line.len()) == cursor {
+                    at = parser.screen().cursor_position();
+                }
+            }
+            at
+        };
+        let cells = lines.iter().map(|l| l.len() + 1).sum::<usize>();
+        let tall = u16::try_from(cells).unwrap_or(u16::MAX).max(rows);
+        let mut parser = Parser::new(tall, cols, 0);
+        let (row, col) = feed(&mut parser);
+        let used = parser.screen().cursor_position().0 + 1;
+        let scrolled = used.saturating_sub(rows);
+
+        // Write them again at the real size, then put the cursor back on its text.
+        let mut parser = Parser::new(rows, cols, 0);
+        feed(&mut parser);
+        let row = row.saturating_sub(scrolled);
+        let col = col.min(cols - 1);
+        parser.process(format!("\x1b[{};{}H", row + 1, col + 1).as_bytes());
+
+        self.parser = parser;
+        self.width = cols;
+        self.height = rows;
     }
 }
 
@@ -395,5 +489,35 @@ NewLine
 
         in_mem.move_cursor_right(0).unwrap();
         assert_eq!(cursor_pos(&in_mem), (1, 1));
+    }
+
+    #[test]
+    fn resize_rewraps_lines() {
+        let in_mem = InMemoryTerm::new(10, 10);
+        in_mem.write_line("0123456789ABCDE").unwrap();
+        in_mem.write_str("xyz").unwrap();
+        assert_eq!(in_mem.contents(), "0123456789\nABCDE\nxyz");
+
+        in_mem.resize(10, 5);
+        assert_eq!(in_mem.contents(), "01234\n56789\nABCDE\nxyz");
+        assert_eq!(cursor_pos(&in_mem), (3, 3));
+
+        in_mem.resize(10, 20);
+        assert_eq!(in_mem.contents(), "0123456789ABCDE\nxyz");
+        assert_eq!(cursor_pos(&in_mem), (1, 3));
+    }
+
+    #[test]
+    fn resize_keeps_the_cursor_on_its_text() {
+        let in_mem = InMemoryTerm::new(3, 10);
+        in_mem.write_line("0123456789ABCDE").unwrap();
+        in_mem.write_str("xyz").unwrap();
+        in_mem.move_cursor_up(1).unwrap();
+        assert_eq!(cursor_pos(&in_mem), (1, 3));
+
+        // Four rows no longer fit in three: the first one scrolls away.
+        in_mem.resize(3, 5);
+        assert_eq!(in_mem.contents(), "56789\nABCDE\nxyz");
+        assert_eq!(cursor_pos(&in_mem), (1, 3));
     }
 }
