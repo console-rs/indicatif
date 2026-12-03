@@ -1320,7 +1320,7 @@ fn multi_progress_many_bars() {
     assert_eq!(
         in_mem.moves_since_last_check(),
         r#"Str("░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/10")
-Str("")
+Str("\r")
 Flush
 "#
     );
@@ -1345,9 +1345,9 @@ Str("░░░░░░░░░░░░░░░░░░░░░░░░░
 Str("")
 NewLine
 Str("⠁ 0")
-Str("                                                                             ")
-Flush
 Up(1)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1359,9 +1359,9 @@ Str("⠁ 0")
 Str("")
 NewLine
 Str("⠁ 1")
-Str("                                                                             ")
-Flush
 Up(2)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1378,9 +1378,9 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1399,9 +1399,9 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1420,9 +1420,9 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1441,9 +1441,9 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1462,7 +1462,8 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
+Up(3)
+Str("\r")
 Flush
 "#
     );
@@ -1479,8 +1480,7 @@ Flush
     );
     assert_eq!(
         in_mem.moves_since_last_check(),
-        r#"Up(3)
-Clear
+        r#"Clear
 Down(1)
 Clear
 Down(1)
@@ -1498,7 +1498,8 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
+Up(3)
+Str("\r")
 Flush
 "#
     );
@@ -1508,7 +1509,7 @@ Flush
     assert_eq!(in_mem.contents(), r#""#);
     assert_eq!(
         in_mem.moves_since_last_check(),
-        r#"Up(2)
+        r#"Down(1)
 Clear
 Down(1)
 Clear
@@ -1525,9 +1526,9 @@ Str("⠁ 3")
 Str("")
 NewLine
 Str("⠁ 4")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1546,9 +1547,9 @@ Str("⠁ 4")
 Str("")
 NewLine
 Str("⠁ 5")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1567,9 +1568,9 @@ Str("⠁ 5")
 Str("")
 NewLine
 Str("⠁ 6")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1585,9 +1586,9 @@ Str("⠁ 5")
 Str("")
 NewLine
 Str("⠁ 6")
-Str("                                                                             ")
-Flush
 Up(2)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1598,15 +1599,15 @@ Str("⠁ 5")
 Str("")
 NewLine
 Str("⠁ 6")
-Str("                                                                             ")
-Flush
 Up(1)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
 Up(1)
 Str("⠁ 6")
-Str("                                                                             ")
+Str("\r")
 Flush
 Clear
 Flush
@@ -1638,7 +1639,7 @@ fn multi_progress_many_spinners() {
     assert_eq!(
         in_mem.moves_since_last_check(),
         r#"Str("░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/10")
-Str("")
+Str("\r")
 Flush
 "#
     );
@@ -1664,9 +1665,9 @@ Str("░░░░░░░░░░░░░░░░░░░░░░░░░
 Str("")
 NewLine
 Str("⠁ 0")
-Str("                                                                             ")
-Flush
 Up(1)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1678,9 +1679,9 @@ Str("⠁ 0")
 Str("")
 NewLine
 Str("⠁ 1")
-Str("                                                                             ")
-Flush
 Up(2)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1697,9 +1698,9 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1718,9 +1719,9 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1739,9 +1740,9 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1760,9 +1761,9 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1781,7 +1782,8 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
+Up(3)
+Str("\r")
 Flush
 "#
     );
@@ -1800,8 +1802,7 @@ Flush
 
     assert_eq!(
         in_mem.moves_since_last_check(),
-        r#"Up(3)
-Clear
+        r#"Clear
 Down(1)
 Clear
 Down(1)
@@ -1819,7 +1820,8 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
+Up(3)
+Str("\r")
 Flush
 "#
     );
@@ -1837,8 +1839,7 @@ Flush
     );
     assert_eq!(
         in_mem.moves_since_last_check(),
-        r#"Up(3)
-Clear
+        r#"Clear
 Down(1)
 Clear
 Down(1)
@@ -1856,7 +1857,8 @@ Str("⠁ 1")
 Str("")
 NewLine
 Str("⠁ 2")
-Str("                                                                             ")
+Up(3)
+Str("\r")
 Flush
 "#
     );
@@ -1869,8 +1871,7 @@ Flush
     );
     assert_eq!(
         in_mem.moves_since_last_check(),
-        r#"Up(3)
-Clear
+        r#"Clear
 Down(1)
 Clear
 Down(1)
@@ -1888,9 +1889,9 @@ Str("⠁ 2")
 Str("")
 NewLine
 Str("⠁ 4")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1909,9 +1910,9 @@ Str("⠁ 4")
 Str("")
 NewLine
 Str("⠁ 6")
-Str("                                                                             ")
-Flush
 Up(3)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1927,9 +1928,9 @@ Str("⠁ 4")
 Str("")
 NewLine
 Str("⠁ 6")
-Str("                                                                             ")
-Flush
 Up(2)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
@@ -1940,15 +1941,15 @@ Str("░░░░░░░░░░░░░░░░░░░░░░░░░
 Str("")
 NewLine
 Str("⠁ 6")
-Str("                                                                             ")
-Flush
 Up(1)
+Str("\r")
+Flush
 Clear
 Down(1)
 Clear
 Up(1)
 Str("░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/10")
-Str("")
+Str("\r")
 Flush
 "#
     );
@@ -2092,4 +2093,133 @@ fn multiline_progress_explicit_newlines() {
 
     pb.set_message("done");
     assert_eq!(in_mem.contents(), "progress\n\ndone");
+}
+
+#[test]
+fn progress_bar_redraws_cleanly_after_the_terminal_narrows() {
+    let in_mem = InMemoryTerm::new(10, 40);
+    let pb = ProgressBar::with_draw_target(
+        Some(10),
+        ProgressDrawTarget::term_like(Box::new(in_mem.clone())),
+    );
+
+    pb.tick();
+    assert_eq!(
+        in_mem.contents(),
+        "░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/10"
+    );
+
+    // The terminal re-wraps the bar into two rows; the next draw replaces both.
+    in_mem.resize(10, 20);
+    pb.inc(1);
+    assert_eq!(in_mem.contents(), "█░░░░░░░░░░░░░░ 1/10");
+}
+
+#[test]
+fn multi_progress_redraws_cleanly_after_the_terminal_narrows() {
+    let in_mem = InMemoryTerm::new(10, 40);
+    let mp =
+        MultiProgress::with_draw_target(ProgressDrawTarget::term_like(Box::new(in_mem.clone())));
+
+    let pb1 = mp.add(ProgressBar::new(10));
+    let pb2 = mp.add(ProgressBar::new(5));
+    mp.println("message printed :)").unwrap();
+    pb1.tick();
+    pb2.tick();
+    assert_eq!(
+        in_mem.contents(),
+        r#"
+message printed :)
+░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/10
+░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/5"#
+            .trim_start()
+    );
+
+    // Every line of the old frame now takes two rows; the next draws replace them all.
+    in_mem.resize(10, 20);
+    pb1.inc(1);
+    pb2.tick();
+    assert_eq!(
+        in_mem.contents(),
+        r#"
+message printed :)
+█░░░░░░░░░░░░░░ 1/10
+░░░░░░░░░░░░░░░░ 0/5"#
+            .trim_start()
+    );
+}
+
+#[test]
+fn finished_bars_leave_the_cursor_below_them() {
+    let in_mem = InMemoryTerm::new(10, 40);
+    let mp =
+        MultiProgress::with_draw_target(ProgressDrawTarget::term_like(Box::new(in_mem.clone())));
+
+    let pb1 = mp.add(ProgressBar::new(10));
+    let pb2 = mp.add(ProgressBar::new(5));
+    pb1.tick();
+    pb2.tick();
+    pb1.finish();
+    pb2.finish();
+
+    in_mem.write_line("done").unwrap();
+    assert_eq!(
+        in_mem.contents(),
+        r#"
+██████████████████████████████████ 10/10
+████████████████████████████████████ 5/5
+done"#
+            .trim_start()
+    );
+}
+
+#[test]
+fn multi_progress_keeps_a_finished_bar_that_filled_the_screen() {
+    let in_mem = InMemoryTerm::new(1, 40);
+    let mp =
+        MultiProgress::with_draw_target(ProgressDrawTarget::term_like(Box::new(in_mem.clone())));
+
+    // Only the first bar fits on the screen.
+    let pb1 = mp.add(ProgressBar::new(10).with_finish(ProgressFinish::AndLeave));
+    let pb2 = mp.add(ProgressBar::new(5));
+    pb1.tick();
+    pb2.tick();
+    drop(pb1);
+    in_mem.moves_since_last_check();
+
+    // The finished bar stays: the next draw starts on a new line below it.
+    pb2.inc(1);
+    assert_eq!(
+        in_mem.moves_since_last_check(),
+        r#"Str("")
+NewLine
+Str("███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 1/5")
+Str("\r")
+Flush
+"#
+    );
+    assert_eq!(
+        in_mem.contents(),
+        "███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 1/5"
+    );
+}
+
+#[test]
+fn replacing_the_draw_target_leaves_the_cursor_below_the_bar() {
+    let in_mem = InMemoryTerm::new(10, 40);
+    let pb = ProgressBar::with_draw_target(
+        Some(10),
+        ProgressDrawTarget::term_like(Box::new(in_mem.clone())),
+    );
+    pb.tick();
+
+    pb.set_draw_target(ProgressDrawTarget::hidden());
+    in_mem.write_line("after").unwrap();
+    assert_eq!(
+        in_mem.contents(),
+        r#"
+░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0/10
+after"#
+            .trim_start()
+    );
 }

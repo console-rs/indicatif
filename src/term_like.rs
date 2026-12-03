@@ -32,6 +32,13 @@ pub trait TermLike: Debug + Send + Sync {
     fn write_str(&self, s: &str) -> io::Result<()>;
     /// Clear the current line and reset the cursor to beginning of the line
     fn clear_line(&self) -> io::Result<()>;
+    /// Clear from the cursor to the end of the screen, without moving the cursor
+    ///
+    /// Used after the terminal was resized, to clear the rows the lines drawn before take now.
+    /// Does nothing by default.
+    fn clear_to_end_of_screen(&self) -> io::Result<()> {
+        Ok(())
+    }
 
     fn flush(&self) -> io::Result<()>;
 }
@@ -71,6 +78,14 @@ impl TermLike for Term {
 
     fn clear_line(&self) -> io::Result<()> {
         self.clear_line()
+    }
+
+    fn clear_to_end_of_screen(&self) -> io::Result<()> {
+        match cfg!(windows) {
+            true => self.clear_to_end_of_screen(),
+            // `Term::clear_to_end_of_screen` moves to the start of the line first
+            false => self.write_str("\x1b[0J"),
+        }
     }
 
     fn flush(&self) -> io::Result<()> {

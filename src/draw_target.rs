@@ -255,6 +255,28 @@ impl ProgressDrawTarget {
     }
 }
 
+impl Drop for ProgressDrawTarget {
+    fn drop(&mut self) {
+        let (term, draw_state): (&dyn TermLike, _) = match &mut self.kind {
+            TargetKind::Term {
+                term, draw_state, ..
+            } => (term, draw_state),
+            TargetKind::TermLike {
+                inner, draw_state, ..
+            } => (&**inner, draw_state),
+            _ => return,
+        };
+
+        // The cursor waits on the first line of the last draw: move it below the draw, where
+        // the output that follows belongs.
+        if let Some(parked) = draw_state.parked.take() {
+            let _ = term.move_cursor_down(parked.lines.as_usize() - 1);
+            let _ = term.write_line("");
+            let _ = term.flush();
+        }
+    }
+}
+
 #[derive(Debug)]
 enum TargetKind {
     Term {
@@ -503,6 +525,19 @@ pub(crate) struct DrawState {
     pub(crate) move_cursor: bool,
     /// Controls how the multi progress is aligned if some of its progress bars get removed, default is `Top`
     pub(crate) alignment: MultiProgressAlignment,
+    /// True if more draws are expected (a progress bar is not finished yet)
+    pub(crate) live: bool,
+    /// Set while the cursor waits on the first line of the last draw
+    parked: Option<Parked>,
+}
+
+/// Where the cursor waits between two draws: on the first line of the last one.
+#[derive(Clone, Copy, Debug)]
+struct Parked {
+    /// The line count the draw left in `bar_count`
+    lines: VisualLines,
+    /// The terminal width the draw was made at
+    width: usize,
 }
 
 impl DrawState {
@@ -519,14 +554,37 @@ impl DrawState {
             return Ok(());
         }
 
+        let term_width = term.width() as usize;
+
+        // Move up to the first line (assuming the last line doesn't contain a '\n')
+        let n = bar_count.as_usize();
+        let parked = self.parked.take();
+        match parked.map(|p| p.lines.as_usize()) {
+            // The cursor waits on the first line of the last draw. Lines kept or cleared since
+            // then (`LineAdjust`) moved the first line to clear down or up.
+            Some(drawn) if n == 0 => {
+                term.move_cursor_down(drawn - 1)?;
+                term.write_line("")?;
+            }
+            Some(drawn) if drawn > n => term.move_cursor_down(drawn - n)?,
+            Some(drawn) => term.move_cursor_up(n - drawn)?,
+            None => term.move_cursor_up(n.saturating_sub(1))?,
+        }
+
         if !self.lines.is_empty() && self.move_cursor {
-            // Move up to first line (assuming the last line doesn't contain a '\n') and then move to then front of the line
-            term.move_cursor_up(bar_count.as_usize().saturating_sub(1))?;
+            // Move to the front of the line
             term.write_str("\r")?;
+        } else if parked.is_some_and(|p| p.width != term_width) {
+            // The terminal was resized and re-wrapped the lines on screen, so the last draw may
+            // take more or fewer rows now than it did: clear to the end of the screen. Clearing
+            // from the second column keeps tmux (`scroll-on-clear`) from taking a draw at the
+            // top left of the screen for a cleared screen and scrolling a copy into its history.
+            term.clear_line()?;
+            term.move_cursor_right(1)?;
+            term.clear_to_end_of_screen()?;
+            term.move_cursor_left(1)?;
         } else {
             // Fork of console::clear_last_lines that assumes that the last line doesn't contain a '\n'
-            let n = bar_count.as_usize();
-            term.move_cursor_up(n.saturating_sub(1))?;
             for i in 0..n {
                 term.clear_line()?;
                 if i + 1 != n {
@@ -535,8 +593,6 @@ impl DrawState {
             }
             term.move_cursor_up(n.saturating_sub(1))?;
         }
-
-        let term_width = term.width() as usize;
 
         // Here we calculate the terminal vertical real estate that the state requires
         let full_height = self.visual_line_count(.., term_width);
@@ -588,16 +644,31 @@ impl DrawState {
             last_line_width = Some(metrics.last_line_width);
         }
 
+        *bar_count = real_height + shift;
+        let park = self.live && bar_count.as_usize() > 0;
+
         if !self.move_cursor {
             if let Some(last_line_width) = last_line_width {
-                // For the last line of the output, keep the cursor on the right terminal
-                // side so that next user writes/prints will happen on the next line
-                write_line_filler(term, term_width, last_line_width)?;
+                if park {
+                    // Wait on the first line for the next draw: when the terminal is resized,
+                    // it re-wraps the lines on screen and takes the cursor along with the
+                    // line it is on, so the next draw starts on the right line however many
+                    // rows the lines take now.
+                    term.move_cursor_up(bar_count.as_usize() - 1)?;
+                    term.write_str("\r")?;
+                    self.parked = Some(Parked {
+                        lines: *bar_count,
+                        width: term_width,
+                    });
+                } else {
+                    // For the last line of the output, keep the cursor on the right terminal
+                    // side so that next user writes/prints will happen on the next line
+                    write_line_filler(term, term_width, last_line_width)?;
+                }
             }
         }
 
         term.flush()?;
-        *bar_count = real_height + shift;
 
         Ok(())
     }

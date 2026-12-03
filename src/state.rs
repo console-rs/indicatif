@@ -157,6 +157,7 @@ impl BarState {
         };
 
         let mut draw_state = drawable.state();
+        draw_state.live = !self.state.is_finished();
         let lines: Vec<LineType> = msg
             .lines()
             .map(|l| LineType::Text(l.replace('\t', &" ".repeat(self.tab_width))))
@@ -206,6 +207,7 @@ impl BarState {
         let width = drawable.width();
 
         let mut draw_state = drawable.state();
+        draw_state.live = !self.state.is_finished();
 
         if let Some(width) = width {
             if !matches!(self.state.status, Status::DoneHidden(_)) {

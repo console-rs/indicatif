@@ -196,6 +196,12 @@ impl TermLike for InMemoryTerm {
         state.write_str("\r\x1b[2K")
     }
 
+    fn clear_to_end_of_screen(&self) -> std::io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.history.push(Move::ClearToEnd);
+        state.write_str("\x1b[0J")
+    }
+
     fn flush(&self) -> std::io::Result<()> {
         let mut state = self.state.lock().unwrap();
         state.history.push(Move::Flush);
@@ -323,6 +329,7 @@ enum Move {
     Str(String),
     NewLine,
     Clear,
+    ClearToEnd,
     Flush,
 }
 

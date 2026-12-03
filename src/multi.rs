@@ -460,6 +460,10 @@ impl MultiState {
 
         let mut draw_state = drawable.state();
         draw_state.alignment = self.alignment;
+        draw_state.live = self.ordering.iter().any(|&index| {
+            let member = &self.members[index];
+            member.draw_state.as_ref().is_some_and(|d| d.live)
+        });
 
         if let Some(extra_lines) = &extra_lines {
             draw_state.lines.extend_from_slice(extra_lines.as_slice());
