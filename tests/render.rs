@@ -38,6 +38,24 @@ fn basic_progress_bar() {
 }
 
 #[test]
+fn progress_bar_abandon_before_first_draw() {
+    let in_mem = InMemoryTerm::new(10, 80);
+    let pb = ProgressBar::with_draw_target(
+        Some(10),
+        ProgressDrawTarget::term_like(Box::new(in_mem.clone())),
+    )
+    .with_style(ProgressStyle::with_template("{pos}/{len}").unwrap());
+
+    assert_eq!(in_mem.contents(), "");
+
+    pb.abandon();
+
+    assert!(pb.is_finished());
+    assert_eq!(pb.position(), 0);
+    assert_eq!(in_mem.contents(), "0/10");
+}
+
+#[test]
 fn progress_bar_inc_no_draw() {
     let in_mem = InMemoryTerm::new(10, 80);
     let pb = ProgressBar::with_draw_target(

@@ -397,6 +397,8 @@ impl ProgressBar {
     }
 
     /// Finishes the progress bar and leaves the current message and progress
+    ///
+    /// If the draw target is visible, this draws the finished bar even if it has never been drawn.
     pub fn abandon(&self) {
         self.state()
             .finish_using_style(Instant::now(), ProgressFinish::Abandon);
