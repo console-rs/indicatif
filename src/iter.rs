@@ -415,6 +415,10 @@ impl<S: futures_core::Stream + Unpin> futures_core::Stream for ProgressBarIter<S
         }
         item
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.it.size_hint()
+    }
 }
 
 impl<W: io::Write> io::Write for ProgressBarIter<W> {
@@ -473,6 +477,24 @@ mod test {
         let hint = filtered.size_hint();
         assert_eq!(
             filtered.progress_with(ProgressBar::hidden()).size_hint(),
+            hint
+        );
+    }
+
+    #[cfg(feature = "futures")]
+    #[test]
+    fn wrapped_streams_preserve_size_hints() {
+        use futures::{executor::block_on, stream, Stream, StreamExt};
+
+        let mut exact = ProgressBar::hidden().wrap_stream(stream::iter(0..5));
+        assert_eq!(exact.size_hint(), (5, Some(5)));
+        assert_eq!(block_on(exact.next()), Some(0));
+        assert_eq!(exact.size_hint(), (4, Some(4)));
+
+        let filtered = stream::iter(0..5).filter(|n| std::future::ready(n % 2 == 0));
+        let hint = filtered.size_hint();
+        assert_eq!(
+            ProgressBar::hidden().wrap_stream(filtered).size_hint(),
             hint
         );
     }
