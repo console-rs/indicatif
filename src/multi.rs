@@ -365,23 +365,39 @@ impl MultiState {
     }
 
     pub(crate) fn mark_zombie(&mut self, index: MultiStateIndex) {
-        let width = self.draw_target.width().map(usize::from);
+        self.members[index].is_zombie = true;
 
-        let member = &mut self.members[index];
-
-        // If the zombie is the first visual bar then we can reap it right now instead of
-        // deferring it to the next draw.
+        // If the zombie is not the first visual bar then we must wait until the bars above it
+        // finish before reaping it.
         if index != self.ordering.first().copied().unwrap() {
-            member.is_zombie = true;
             return;
         }
 
-        let line_count = member
-            .draw_state
-            .as_ref()
-            .zip(width)
-            .map(|(d, width)| d.visual_line_count(.., width))
-            .unwrap_or_default();
+        let width = self.draw_target.width().map(usize::from);
+        let mut needs_draw = false;
+        let mut reap_indices = Vec::new();
+        let mut line_count = VisualLines::default();
+
+        for &idx in &self.ordering {
+            let member = &self.members[idx];
+            if !member.is_zombie {
+                break;
+            }
+            if member.is_clipped {
+                needs_draw = true;
+            }
+            if let Some((draw_state, width)) = member.draw_state.as_ref().zip(width) {
+                line_count += draw_state.visual_line_count(.., width);
+            }
+            reap_indices.push(idx);
+        }
+
+        if needs_draw && width.is_some() {
+            // At least one leading zombie was clipped by the terminal height and never drawn.
+            // Redraw so all leading zombies are flushed as static lines and reaped.
+            let _ = self.draw(true, None, Instant::now());
+            return;
+        }
 
         // Track the total number of zombie lines on the screen
         self.zombie_lines_count = self.zombie_lines_count.saturating_add(line_count);
@@ -390,7 +406,9 @@ impl MultiState {
         self.draw_target
             .adjust_last_line_count(LineAdjust::Keep(line_count));
 
-        self.remove_idx(index);
+        for idx in reap_indices {
+            self.remove_idx(idx);
+        }
     }
 
     pub(crate) fn draw(
@@ -407,6 +425,7 @@ impl MultiState {
             Some(width) => width as usize,
             None => return Ok(()),
         };
+        let height = self.draw_target.height().map(VisualLines::from);
 
         // Assumption: if extra_lines is not None, then it has at least one line
         debug_assert_eq!(
@@ -429,8 +448,6 @@ impl MultiState {
                 .as_ref()
                 .map(|d| d.visual_line_count(.., width))
                 .unwrap_or_default();
-            // Track the total number of zombie lines on the screen.
-            self.zombie_lines_count += line_count;
 
             // Track the number of zombie lines that will be drawn by this call to draw.
             adjust += line_count;
@@ -464,11 +481,65 @@ impl MultiState {
         // Add lines from `ProgressBar::println` call.
         draw_state.lines.append(&mut self.orphan_lines);
 
-        for index in &self.ordering {
-            let member = &self.members[*index];
-            if let Some(state) = &member.draw_state {
-                draw_state.lines.extend_from_slice(&state.lines[..]);
+        let reap_count = reap_indices.len();
+        let mut real_height = VisualLines::default();
+        let mut clipped = false;
+
+        if extra_lines.is_none() {
+            // Reaped zombies are written one final time as static lines above active bars so they
+            // are not truncated by the terminal height and do not take space from active bars.
+            for &index in &self.ordering[..reap_count] {
+                let member = &self.members[index];
+                if let Some(state) = &member.draw_state {
+                    draw_state
+                        .lines
+                        .extend(state.lines.iter().map(|line| match line {
+                            LineType::Bar(s) => LineType::Text(s.clone()),
+                            other => other.clone(),
+                        }));
+                }
             }
+        } else {
+            for &index in &self.ordering[..reap_count] {
+                let member = &self.members[index];
+                if let Some(state) = &member.draw_state {
+                    for line in &state.lines {
+                        draw_state.lines.push(line.clone());
+                        if matches!(line, LineType::Bar(_)) {
+                            if let Some(term_height) = height {
+                                let line_height = line.wrapped_height(width);
+                                if clipped || real_height + line_height > term_height {
+                                    clipped = true;
+                                } else {
+                                    real_height += line_height;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for &index in &self.ordering[reap_count..] {
+            let member = &mut self.members[index];
+            let mut member_clipped = false;
+            if let Some(state) = &member.draw_state {
+                for line in &state.lines {
+                    draw_state.lines.push(line.clone());
+                    if matches!(line, LineType::Bar(_)) {
+                        if let Some(term_height) = height {
+                            let line_height = line.wrapped_height(width);
+                            if clipped || real_height + line_height > term_height {
+                                clipped = true;
+                                member_clipped = true;
+                            } else {
+                                real_height += line_height;
+                            }
+                        }
+                    }
+                }
+            }
+            member.is_clipped = member_clipped;
         }
 
         drop(draw_state);
@@ -478,11 +549,9 @@ impl MultiState {
             self.remove_idx(index);
         }
 
-        // The zombie lines were drawn for the last time, so make `DrawTarget` forget about them
-        // so they aren't cleared on next draw.
+        // Track the total number of zombie lines kept on the screen.
         if extra_lines.is_none() {
-            self.draw_target
-                .adjust_last_line_count(LineAdjust::Keep(adjust));
+            self.zombie_lines_count = self.zombie_lines_count.saturating_add(adjust);
         }
 
         drawable
@@ -556,6 +625,9 @@ impl MultiState {
     }
 
     fn clear(&mut self, now: Instant) -> io::Result<()> {
+        for &index in &self.ordering {
+            self.members[index].is_clipped = false;
+        }
         match self.draw_target.drawable(true, now) {
             Some(mut drawable) => {
                 // Make the clear operation also wipe out zombie lines
@@ -645,6 +717,8 @@ struct MultiStateMember {
     draw_state: Option<DrawState>,
     /// Whether the corresponding progress bar (more precisely, `BarState`) has been dropped.
     is_zombie: bool,
+    /// Whether any of this member's bar lines were clipped by the terminal height on the last draw.
+    is_clipped: bool,
 }
 
 impl Debug for MultiStateMember {
