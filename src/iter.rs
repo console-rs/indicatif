@@ -123,8 +123,8 @@ impl<S, T: Iterator<Item = S>> Iterator for ProgressBarIter<T> {
 
         if item.is_some() {
             self.progress.inc(1);
-        } else if !self.progress.is_finished() {
-            self.progress.finish_using_style();
+        } else {
+            self.progress.state().finish_if_needed();
         }
 
         item
@@ -147,8 +147,8 @@ impl<T: DoubleEndedIterator> DoubleEndedIterator for ProgressBarIter<T> {
 
         if item.is_some() {
             self.progress.inc(1);
-        } else if !self.progress.is_finished() {
-            self.progress.finish_using_style();
+        } else {
+            self.progress.state().finish_if_needed();
         }
 
         item
@@ -410,7 +410,7 @@ impl<S: futures_core::Stream + Unpin> futures_core::Stream for ProgressBarIter<S
         let item = std::pin::Pin::new(&mut this.it).poll_next(cx);
         match &item {
             std::task::Poll::Ready(Some(_)) => this.progress.inc(1),
-            std::task::Poll::Ready(None) => this.progress.finish_using_style(),
+            std::task::Poll::Ready(None) => this.progress.state().finish_if_needed(),
             std::task::Poll::Pending => {}
         }
         item
@@ -497,6 +497,28 @@ mod test {
             ProgressBar::hidden().wrap_stream(filtered).size_hint(),
             hint
         );
+    }
+
+    #[cfg(feature = "futures")]
+    #[test]
+    fn wrapped_streams_respect_explicit_finish() {
+        use futures::{executor::block_on, stream, StreamExt};
+
+        let pb =
+            ProgressBar::hidden().with_finish(crate::ProgressFinish::WithMessage("done".into()));
+        pb.set_length(3);
+        let mut items = pb.wrap_stream(stream::iter([1]));
+        assert_eq!(block_on(items.next()), Some(1));
+        pb.abandon_with_message("cancelled");
+        assert_eq!(block_on(items.next()), None);
+        assert_eq!(pb.position(), 1);
+        assert_eq!(pb.message(), "cancelled");
+
+        pb.reset();
+        let mut empty = pb.wrap_stream(stream::empty::<u8>());
+        assert_eq!(block_on(empty.next()), None);
+        assert!(pb.is_finished());
+        assert_eq!(pb.message(), "done");
     }
 
     #[test]
