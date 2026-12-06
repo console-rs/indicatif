@@ -35,6 +35,12 @@ impl BarState {
         }
     }
 
+    pub(crate) fn finish_if_needed(&mut self) {
+        if !self.state.is_finished() {
+            self.finish_using_style(Instant::now(), self.on_finish.clone());
+        }
+    }
+
     /// Finishes the progress bar using the [`ProgressFinish`] behavior stored
     /// in the [`ProgressStyle`].
     pub(crate) fn finish_using_style(&mut self, now: Instant, finish: ProgressFinish) {
@@ -221,14 +227,7 @@ impl BarState {
 
 impl Drop for BarState {
     fn drop(&mut self) {
-        // Progress bar is already finished.  Do not need to do anything other than notify
-        // the `MultiProgress` that we're now a zombie.
-        if self.state.is_finished() {
-            self.draw_target.mark_zombie();
-            return;
-        }
-
-        self.finish_using_style(Instant::now(), self.on_finish.clone());
+        self.finish_if_needed();
 
         // Notify the `MultiProgress` that we're now a zombie.
         self.draw_target.mark_zombie();
