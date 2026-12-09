@@ -962,7 +962,7 @@ fn segment(s: &str) -> Vec<Box<str>> {
     s.chars().map(|x| x.to_string().into()).collect()
 }
 
-/// finds the unicode-aware width of the passed grapheme cluters
+/// finds the unicode-aware width of the passed grapheme clusters
 /// panics on an empty parameter, or if the characters are not equal-width
 fn width(c: &[Box<str>]) -> usize {
     c.iter()
