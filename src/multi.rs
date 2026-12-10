@@ -272,11 +272,7 @@ impl MultiProgress {
     pub fn remove(&self, pb: &ProgressBar) {
         let mut state = pb.state();
         let idx = match &state.draw_target.remote() {
-            Some((state, idx)) => {
-                // Check that this progress bar is owned by the current MultiProgress.
-                assert!(Arc::ptr_eq(&self.state, state));
-                *idx
-            }
+            Some((owner, idx)) if Arc::ptr_eq(&self.state, owner) => *idx,
             _ => return,
         };
 
@@ -924,6 +920,21 @@ mod tests {
             ],
             &[3, 5, 6, 0, 2, 1, 4]
         );
+    }
+
+    #[test]
+    fn removing_a_progress_bar_from_another_multi_progress_is_a_noop() {
+        let first = MultiProgress::with_draw_target(ProgressDrawTarget::hidden());
+        let second = MultiProgress::with_draw_target(ProgressDrawTarget::hidden());
+        let bar = second.add(ProgressBar::hidden());
+
+        first.remove(&bar);
+
+        assert!(first.state.read().unwrap().ordering.is_empty());
+        assert_eq!(second.state.read().unwrap().ordering, idx_vec![0]);
+
+        second.remove(&bar);
+        assert!(second.state.read().unwrap().ordering.is_empty());
     }
 
     #[test]
