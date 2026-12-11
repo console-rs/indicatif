@@ -162,6 +162,16 @@ impl ProgressDrawTarget {
         }
     }
 
+    /// Returns the current height of the draw target.
+    pub(crate) fn height(&self) -> Option<u16> {
+        match self.kind {
+            TargetKind::Term { ref term, .. } => Some(term.size().0),
+            TargetKind::Multi { ref state, .. } => state.read().unwrap().draw_target.height(),
+            TargetKind::TermLike { ref inner, .. } => Some(inner.height()),
+            TargetKind::Hidden => None,
+        }
+    }
+
     /// Notifies the backing `MultiProgress` (if applicable) that the associated progress bar should
     /// be marked a zombie.
     pub(crate) fn mark_zombie(&self) {
@@ -686,7 +696,7 @@ pub(crate) enum LineType {
 }
 
 impl LineType {
-    fn wrapped_height(&self, width: usize) -> VisualLines {
+    pub(crate) fn wrapped_height(&self, width: usize) -> VisualLines {
         self.wrapped_metrics(width).height
     }
 
