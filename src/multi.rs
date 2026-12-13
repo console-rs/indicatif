@@ -247,8 +247,15 @@ impl MultiProgress {
     ///
     /// Inserting a progress bar that is already a member of the [`MultiProgress`]
     /// will have no effect.
+    ///
+    /// If `before` is not a member of this [`MultiProgress`] (for example because it was
+    /// removed), the progress bar is added to the end of the list, like [`MultiProgress::add`].
     pub fn insert_before(&self, before: &ProgressBar, pb: ProgressBar) -> ProgressBar {
-        self.internalize(InsertLocation::Before(before.index().unwrap()), pb)
+        let location = match self.member_index(before) {
+            Some(idx) => InsertLocation::Before(idx),
+            None => InsertLocation::End,
+        };
+        self.internalize(location, pb)
     }
 
     /// Inserts a progress bar after an existing one.
@@ -259,8 +266,25 @@ impl MultiProgress {
     ///
     /// Inserting a progress bar that is already a member of the [`MultiProgress`]
     /// will have no effect.
+    ///
+    /// If `after` is not a member of this [`MultiProgress`] (for example because it was
+    /// removed), the progress bar is added to the end of the list, like [`MultiProgress::add`].
     pub fn insert_after(&self, after: &ProgressBar, pb: ProgressBar) -> ProgressBar {
-        self.internalize(InsertLocation::After(after.index().unwrap()), pb)
+        let location = match self.member_index(after) {
+            Some(idx) => InsertLocation::After(idx),
+            None => InsertLocation::End,
+        };
+        self.internalize(location, pb)
+    }
+
+    /// Returns the opaque index of `pb` if it is a member of this [`MultiProgress`].
+    fn member_index(&self, pb: &ProgressBar) -> Option<MultiStateIndex> {
+        let idx = pb.index()?;
+        pb.state()
+            .draw_target
+            .remote()
+            .is_some_and(|(owner, _)| Arc::ptr_eq(&self.state, owner))
+            .then_some(idx)
     }
 
     /// Removes a progress bar.
@@ -884,6 +908,37 @@ mod tests {
             ],
             &[1, 2, 4, 0, 3]
         );
+    }
+
+    #[test]
+    fn multi_progress_insert_next_to_non_member() {
+        let mp = MultiProgress::with_draw_target(ProgressDrawTarget::hidden());
+        let p0 = mp.add(ProgressBar::new(1));
+        let p1 = mp.add(ProgressBar::new(1));
+
+        // A removed bar is no longer a member, so the new bar goes to the end instead of panicking.
+        mp.remove(&p0);
+        let p2 = mp.insert_before(&p0, ProgressBar::new(1));
+        let p3 = mp.insert_after(&p0, ProgressBar::new(1));
+
+        // The same goes for a bar that was never added, or that belongs to another `MultiProgress`.
+        let other = MultiProgress::with_draw_target(ProgressDrawTarget::hidden());
+        let o0 = other.add(ProgressBar::new(1));
+        let p4 = mp.insert_before(&o0, ProgressBar::new(1));
+        let p5 = mp.insert_after(&ProgressBar::new(1), ProgressBar::new(1));
+
+        assert_eq!(p1.visual_index(), Some(0));
+        assert_eq!(p2.visual_index(), Some(1));
+        assert_eq!(p3.visual_index(), Some(2));
+        assert_eq!(p4.visual_index(), Some(3));
+        assert_eq!(p5.visual_index(), Some(4));
+        assert_eq!(p0.visual_index(), None);
+        assert_eq!(o0.visual_index(), Some(0));
+        assert_eq!(other.state.read().unwrap().ordering.len(), 1);
+
+        // The state is still consistent and can be used afterwards.
+        mp.remove(&p1);
+        assert_eq!(p2.visual_index(), Some(0));
     }
 
     #[test]
