@@ -421,6 +421,14 @@ impl<S: futures_core::Stream + Unpin> futures_core::Stream for ProgressBarIter<S
     }
 }
 
+#[cfg(feature = "futures")]
+#[cfg_attr(docsrs, doc(cfg(feature = "futures")))]
+impl<S: futures_core::FusedStream + Unpin> futures_core::FusedStream for ProgressBarIter<S> {
+    fn is_terminated(&self) -> bool {
+        self.it.is_terminated()
+    }
+}
+
 impl<W: io::Write> io::Write for ProgressBarIter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.it.write(buf).inspect(|&inc| {
@@ -497,6 +505,26 @@ mod test {
             ProgressBar::hidden().wrap_stream(filtered).size_hint(),
             hint
         );
+    }
+
+    #[cfg(feature = "futures")]
+    #[test]
+    fn wrapped_streams_preserve_fused_state() {
+        use futures::{
+            executor::block_on,
+            stream::{self, FusedStream},
+            StreamExt,
+        };
+
+        let pb = ProgressBar::hidden();
+        let mut items = pb.wrap_stream(stream::iter([1]).fuse());
+        pb.finish();
+        assert!(!items.is_terminated());
+        assert_eq!(block_on(items.next()), Some(1));
+        assert!(!items.is_terminated());
+        assert_eq!(block_on(items.next()), None);
+        pb.reset();
+        assert!(items.is_terminated());
     }
 
     #[cfg(feature = "futures")]
