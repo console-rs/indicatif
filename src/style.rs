@@ -160,6 +160,22 @@ impl ProgressStyle {
     /// another width-aware placeholder, including a second use of the same key.
     /// The built-in `wide_bar` and `wide_msg` are width-aware unless overridden
     /// with [`Self::with_key`]. Register such overrides before the width-aware key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fmt::Write;
+    /// use indicatif::{ProgressBar, ProgressState, ProgressStyle};
+    ///
+    /// let style = ProgressStyle::with_template("[{fill}] {percent}%")?
+    ///     .with_width_aware_key("fill", |state: &ProgressState, width: usize, out: &mut dyn Write| {
+    ///         let filled = (state.fraction() * width as f32) as usize;
+    ///         out.write_str(&"#".repeat(filled)).unwrap();
+    ///     })?;
+    /// let bar = ProgressBar::new(100).with_style(style);
+    /// bar.set_position(25);
+    /// # Ok::<(), indicatif::style::TemplateError>(())
+    /// ```
     pub fn with_width_aware_key<S: WidthAwareProgressRenderer + 'static>(
         mut self,
         key: &'static str,
@@ -1123,9 +1139,7 @@ pub trait WidthAwareProgressRenderer: Send + Sync {
     fn tick(&mut self, state: &ProgressState, now: Instant);
     /// Notifies the progress tracker of a reset event
     fn reset(&mut self, state: &ProgressState, now: Instant);
-    /// Provides access to the progress bar display buffer for custom messages
-    ///
-    /// Available space is given by `width`.
+    /// Writes a single line of output with `width` available terminal columns.
     fn write(&self, state: &ProgressState, width: usize, w: &mut dyn fmt::Write);
 }
 
