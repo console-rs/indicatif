@@ -272,7 +272,7 @@ impl ProgressStyle {
                                 wide = Some(WideElement::Message { align });
                                 buf.push('\x00');
                             }
-                            "msg" => buf.push_str(state.message.expanded()),
+                            "msg" => buf.push_str(state.message()),
                             "prefix" => buf.push_str(state.prefix.expanded()),
                             "pos" => buf.write_fmt(format_args!("{pos}")).unwrap(),
                             "human_pos" => {
@@ -489,7 +489,7 @@ impl WideElement<'_> {
                 buf.write_fmt(format_args!(
                     "{}",
                     PaddedStringDisplay {
-                        str: state.message.expanded(),
+                        str: state.message(),
                         width: left,
                         align: *align,
                         truncate: true,
