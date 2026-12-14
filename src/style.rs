@@ -394,13 +394,13 @@ impl ProgressStyle {
                 }
                 TemplatePart::Literal(s) => cur.push_str(s.expanded()),
                 TemplatePart::NewLine => {
-                    self.push_line(lines, &mut cur, state, &mut buf, target_width, &wide);
+                    self.push_line(lines, &mut cur, state, &mut buf, target_width, wide.take());
                 }
             }
         }
 
         if !cur.is_empty() {
-            self.push_line(lines, &mut cur, state, &mut buf, target_width, &wide);
+            self.push_line(lines, &mut cur, state, &mut buf, target_width, wide.take());
         }
     }
 
@@ -412,7 +412,7 @@ impl ProgressStyle {
         state: &ProgressState,
         buf: &mut String,
         target_width: u16,
-        wide: &Option<WideElement>,
+        wide: Option<WideElement<'_>>,
     ) {
         let expanded = match wide {
             Some(inner) => inner.expand(mem::take(cur), self, state, buf, target_width),
