@@ -32,7 +32,7 @@ pub struct ProgressStyle {
     // how unicode-big each char in progress_chars is
     char_width: usize,
     tab_width: usize,
-    pub(crate) format_map: HashMap<&'static str, Box<dyn ProgressTracker>>,
+    pub(crate) format_map: HashMap<&'static str, CustomFormatKey>,
 }
 
 impl ProgressStyle {
@@ -143,7 +143,23 @@ impl ProgressStyle {
 
     /// Adds a custom key that owns a [`ProgressTracker`] to the template
     pub fn with_key<S: ProgressTracker + 'static>(mut self, key: &'static str, f: S) -> Self {
-        self.format_map.insert(key, Box::new(f));
+        self.format_map
+            .insert(key, CustomFormatKey::Normal(Box::new(f)));
+        self
+    }
+
+    /// Adds a custom key that owns a [`WidthAwareProgressRenderer`] to the template
+    ///
+    /// The renderer receives the remaining width in terminal columns, capped by
+    /// any explicit placeholder width. Its output is padded or truncated to that
+    /// width using the placeholder's alignment.
+    pub fn with_width_aware_key<S: WidthAwareProgressRenderer + 'static>(
+        mut self,
+        key: &'static str,
+        f: S,
+    ) -> Self {
+        self.format_map
+            .insert(key, CustomFormatKey::WidthAware(Box::new(f)));
         self
     }
 
@@ -248,10 +264,22 @@ impl ProgressStyle {
                     alt_style,
                 } => {
                     buf.clear();
-                    if let Some(tracker) = self.format_map.get(key.as_str()) {
-                        tracker.write(state, &mut TabRewriter(&mut buf, self.tab_width));
-                    } else {
-                        match key.as_str() {
+                    let mut padding_width = *width;
+                    let custom = self.format_map.get(key.as_str());
+                    match custom {
+                        Some(CustomFormatKey::Normal(tracker)) => {
+                            tracker.write(state, &mut TabRewriter(&mut buf, self.tab_width));
+                        }
+                        Some(CustomFormatKey::WidthAware(renderer)) => {
+                            wide = Some(WideElement::Custom {
+                                renderer: renderer.as_ref(),
+                                align: *align,
+                                max_width: *width,
+                            });
+                            padding_width = None;
+                            buf.push('\x00');
+                        }
+                        None => match key.as_str() {
                             "wide_bar" => {
                                 wide = Some(WideElement::Bar { style, alt_style });
                                 buf.push('\x00');
@@ -362,20 +390,20 @@ impl ProgressStyle {
                                 .write_fmt(format_args!("{:#}", HumanDuration(state.duration())))
                                 .unwrap(),
                             _ => (),
-                        }
-                    };
+                        },
+                    }
 
-                    // `format_bar` styles the bar's segments itself.
-                    let style = match key.as_str() {
-                        "bar" | "wide_bar" => None,
+                    // Built-in bars style their segments during rendering.
+                    let style = match (custom, key.as_str()) {
+                        (None, "bar" | "wide_bar") => None,
                         _ => style.as_ref(),
                     };
 
-                    match width {
+                    match padding_width {
                         Some(width) => {
                             let padded = PaddedStringDisplay {
                                 str: &buf,
-                                width: *width as usize,
+                                width: width as usize,
                                 align: *align,
                                 truncate: *truncate,
                             };
@@ -394,13 +422,13 @@ impl ProgressStyle {
                 }
                 TemplatePart::Literal(s) => cur.push_str(s.expanded()),
                 TemplatePart::NewLine => {
-                    self.push_line(lines, &mut cur, state, target_width, wide.take());
+                    self.push_line(lines, &mut cur, state, &mut buf, target_width, wide.take());
                 }
             }
         }
 
         if !cur.is_empty() {
-            self.push_line(lines, &mut cur, state, target_width, wide.take());
+            self.push_line(lines, &mut cur, state, &mut buf, target_width, wide.take());
         }
     }
 
@@ -410,11 +438,12 @@ impl ProgressStyle {
         lines: &mut Vec<LineType>,
         cur: &mut String,
         state: &ProgressState,
+        buf: &mut String,
         target_width: u16,
         wide: Option<WideElement<'_>>,
     ) {
         let expanded = match wide {
-            Some(inner) => inner.expand(mem::take(cur), self, state, target_width),
+            Some(inner) => inner.expand(mem::take(cur), self, state, buf, target_width),
             None => mem::take(cur),
         };
 
@@ -429,6 +458,28 @@ impl ProgressStyle {
             }
 
             lines.push(LineType::Bar(line.to_string()));
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum CustomFormatKey {
+    Normal(Box<dyn ProgressTracker>),
+    WidthAware(Box<dyn WidthAwareProgressRenderer>),
+}
+
+impl CustomFormatKey {
+    pub(crate) fn tick(&mut self, state: &ProgressState, now: Instant) {
+        match self {
+            Self::Normal(tracker) => tracker.tick(state, now),
+            Self::WidthAware(renderer) => renderer.tick(state, now),
+        }
+    }
+
+    pub(crate) fn reset(&mut self, state: &ProgressState, now: Instant) {
+        match self {
+            Self::Normal(tracker) => tracker.reset(state, now),
+            Self::WidthAware(renderer) => renderer.reset(state, now),
         }
     }
 }
@@ -451,6 +502,11 @@ enum WideElement<'a> {
     Message {
         align: &'a Alignment,
     },
+    Custom {
+        renderer: &'a dyn WidthAwareProgressRenderer,
+        align: Alignment,
+        max_width: Option<u16>,
+    },
 }
 
 impl WideElement<'_> {
@@ -459,6 +515,7 @@ impl WideElement<'_> {
         cur: String,
         style: &ProgressStyle,
         state: &ProgressState,
+        buf: &mut String,
         width: u16,
     ) -> String {
         let left =
@@ -491,6 +548,17 @@ impl WideElement<'_> {
                 };
 
                 cur.replace('\x00', trimmed)
+            }
+            Self::Custom {
+                renderer,
+                align,
+                max_width,
+            } => {
+                let width = left.min(max_width.map_or(left, usize::from));
+                buf.clear();
+                renderer.write(state, width, &mut TabRewriter(buf, style.tab_width));
+                let fitted = PaddedStringDisplay::fit(buf, width, align);
+                cur.replace('\x00', &fitted)
             }
         }
     }
@@ -979,6 +1047,43 @@ where
     }
 }
 
+/// Trait for defining width-aware stateful or stateless formatters
+pub trait WidthAwareProgressRenderer: Send + Sync {
+    /// Creates a new instance of the progress tracker
+    fn clone_box(&self) -> Box<dyn WidthAwareProgressRenderer>;
+    /// Notifies the progress tracker of a tick event
+    fn tick(&mut self, state: &ProgressState, now: Instant);
+    /// Notifies the progress tracker of a reset event
+    fn reset(&mut self, state: &ProgressState, now: Instant);
+    /// Provides access to the progress bar display buffer for custom messages
+    ///
+    /// Available space is given by `width`.
+    fn write(&self, state: &ProgressState, width: usize, w: &mut dyn fmt::Write);
+}
+
+impl Clone for Box<dyn WidthAwareProgressRenderer> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+impl<F> WidthAwareProgressRenderer for F
+where
+    F: Fn(&ProgressState, usize, &mut dyn fmt::Write) + Send + Sync + Clone + 'static,
+{
+    fn clone_box(&self) -> Box<dyn WidthAwareProgressRenderer> {
+        Box::new(self.clone())
+    }
+
+    fn tick(&mut self, _: &ProgressState, _: Instant) {}
+
+    fn reset(&mut self, _: &ProgressState, _: Instant) {}
+
+    fn write(&self, state: &ProgressState, width: usize, w: &mut dyn fmt::Write) {
+        (self)(state, width, w);
+    }
+}
+
 #[cfg(feature = "unicode-segmentation")]
 fn segment(s: &str) -> Vec<Box<str>> {
     UnicodeSegmentation::graphemes(s, true)
@@ -1154,6 +1259,25 @@ mod tests {
         pb.finish_and_clear();
     }
 
+    #[test]
+    fn overridden_bar_keys_use_placeholder_style() {
+        set_colors_enabled(true);
+
+        let style = ProgressStyle::with_template("{bar:.red} [{wide_bar:.green}]")
+            .unwrap()
+            .with_key("bar", |_: &ProgressState, out: &mut dyn Write| {
+                out.write_char('X').unwrap();
+            })
+            .with_width_aware_key("wide_bar", |_: &ProgressState, _, out: &mut dyn Write| {
+                out.write_char('Y').unwrap();
+            });
+        let state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+        let mut lines = Vec::new();
+
+        style.format_state(&state, &mut lines, 8);
+        assert_eq!(&lines[0], "\x1b[31mX\x1b[0m [\x1b[32mY   \x1b[0m]");
+    }
+
     use crate::state::TabExpandedString;
 
     #[test]
@@ -1166,11 +1290,15 @@ mod tests {
         let mut style = ProgressStyle::default_bar();
         style.format_map.insert(
             "foo",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "FOO").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "FOO").unwrap()
+            })),
         );
         style.format_map.insert(
             "bar",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "BAR").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "BAR").unwrap()
+            })),
         );
 
         style.template = Template::from_str("{{ {foo} {bar} }}").unwrap();
@@ -1193,7 +1321,9 @@ mod tests {
         let mut style = ProgressStyle::default_bar();
         style.format_map.insert(
             "foo",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "FOO").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "FOO").unwrap()
+            })),
         );
 
         style.template = Template::from_str("Log { level: {foo} }").unwrap();
@@ -1331,7 +1461,9 @@ mod tests {
         let mut style = ProgressStyle::default_bar();
         style.format_map.insert(
             "foo",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "XXX").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "XXX").unwrap()
+            })),
         );
 
         style.template = Template::from_str("{foo:5}").unwrap();
@@ -1367,7 +1499,9 @@ mod tests {
         let mut style = ProgressStyle::default_bar();
         style.format_map.insert(
             "foo",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "XXX").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "XXX").unwrap()
+            })),
         );
 
         style.template = Template::from_str("{foo:.red.on_blue}").unwrap();
@@ -1400,6 +1534,57 @@ mod tests {
         state.message = TabExpandedString::NoTabs("abcdefghijklmnopqrst".into());
         style.format_state(&state, &mut buf, WIDTH);
         assert_eq!(&buf[0], "fghijklmno");
+    }
+
+    #[test]
+    fn width_aware_key_fits_allocation() {
+        let state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+
+        for (template, rendered, allocation, expected) in [
+            ("[{custom}]", "x", 5, "[x    ]"),
+            ("[{custom:^}]", "ab", 5, "[ ab  ]"),
+            ("[{custom:>}]", "x", 5, "[    x]"),
+            ("[{custom:^}]", "abcdefgh", 5, "[bcdef]"),
+            ("[{custom:>}]", "abcdefg", 5, "[cdefg]"),
+            (
+                "[{custom:3}]",
+                "\x1b[31mabcdef\x1b[0m",
+                3,
+                "[\x1b[31mabc\x1b[0m]",
+            ),
+            ("[{custom:9}]", "x", 5, "[x    ]"),
+            ("[{custom:0}]", "x", 0, "[]"),
+        ] {
+            let style = ProgressStyle::with_template(template)
+                .unwrap()
+                .with_width_aware_key(
+                    "custom",
+                    move |_: &ProgressState, width, w: &mut dyn Write| {
+                        assert_eq!(width, allocation, "{template}");
+                        w.write_str(rendered).unwrap();
+                    },
+                );
+            let mut lines = Vec::new();
+            style.format_state(&state, &mut lines, 7);
+            assert_eq!(&lines[0], expected, "{template}");
+        }
+    }
+
+    #[cfg(feature = "unicode-width")]
+    #[test]
+    fn width_aware_key_pads_after_clipping_wide_characters() {
+        let state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+
+        for (rendered, target_width, expected) in [("a界b", 4, "[a ]"), ("🖼️ab", 3, "[ ]")] {
+            let style = ProgressStyle::with_template("[{custom}]")
+                .unwrap()
+                .with_width_aware_key("custom", move |_: &ProgressState, _, w: &mut dyn Write| {
+                    w.write_str(rendered).unwrap()
+                });
+            let mut lines = Vec::new();
+            style.format_state(&state, &mut lines, target_width);
+            assert_eq!(&lines[0], expected, "{rendered}");
+        }
     }
 
     #[cfg(feature = "unicode-width")]
