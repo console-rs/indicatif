@@ -394,13 +394,13 @@ impl ProgressStyle {
                 }
                 TemplatePart::Literal(s) => cur.push_str(s.expanded()),
                 TemplatePart::NewLine => {
-                    self.push_line(lines, &mut cur, state, &mut buf, target_width, wide.take());
+                    self.push_line(lines, &mut cur, state, target_width, wide.take());
                 }
             }
         }
 
         if !cur.is_empty() {
-            self.push_line(lines, &mut cur, state, &mut buf, target_width, wide.take());
+            self.push_line(lines, &mut cur, state, target_width, wide.take());
         }
     }
 
@@ -410,12 +410,11 @@ impl ProgressStyle {
         lines: &mut Vec<LineType>,
         cur: &mut String,
         state: &ProgressState,
-        buf: &mut String,
         target_width: u16,
         wide: Option<WideElement<'_>>,
     ) {
         let expanded = match wide {
-            Some(inner) => inner.expand(mem::take(cur), self, state, buf, target_width),
+            Some(inner) => inner.expand(mem::take(cur), self, state, target_width),
             None => mem::take(cur),
         };
 
@@ -460,7 +459,6 @@ impl WideElement<'_> {
         cur: String,
         style: &ProgressStyle,
         state: &ProgressState,
-        buf: &mut String,
         width: u16,
     ) -> String {
         let left =
@@ -485,21 +483,11 @@ impl WideElement<'_> {
                 ),
             ),
             WideElement::Message { align } => {
-                buf.clear();
-                buf.write_fmt(format_args!(
-                    "{}",
-                    PaddedStringDisplay {
-                        str: state.message(),
-                        width: left,
-                        align: *align,
-                        truncate: true,
-                    }
-                ))
-                .unwrap();
+                let fitted = PaddedStringDisplay::fit(state.message(), left, *align);
 
                 let trimmed = match cur.as_bytes().last() == Some(&b'\x00') {
-                    true => buf.trim_end(),
-                    false => buf,
+                    true => fitted.trim_end(),
+                    false => &fitted,
                 };
 
                 cur.replace('\x00', trimmed)
@@ -843,6 +831,47 @@ struct PaddedStringDisplay<'a> {
     truncate: bool,
 }
 
+impl<'a> PaddedStringDisplay<'a> {
+    /// Fits text to `width` columns, padding after clipping if needed.
+    ///
+    /// `Display::fmt` pads short input and writes clipped text directly, so
+    /// clipping a wide character can leave unused columns.
+    fn fit(str: &'a str, width: usize, align: Alignment) -> String {
+        let mut display = Self {
+            str,
+            width,
+            align,
+            truncate: true,
+        };
+        let mut fitted = display.to_string();
+
+        // Clipping uses individual character widths. A retained sequence can
+        // still be wider when measured as a string, so narrow the window.
+        let mut cols = WIDTH.ansi_str(&fitted);
+        while cols > width {
+            display.width = display.width.saturating_sub(cols - width);
+            if display.width == 0 {
+                return " ".repeat(width);
+            }
+            fitted = display.to_string();
+            cols = WIDTH.ansi_str(&fitted);
+        }
+
+        if cols < width {
+            // A wide character straddling the clipping boundary can leave a gap.
+            return PaddedStringDisplay {
+                str: &fitted,
+                width,
+                align,
+                truncate: false,
+            }
+            .to_string();
+        }
+
+        fitted
+    }
+}
+
 impl fmt::Display for PaddedStringDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let cols = WIDTH.ansi_str(self.str);
@@ -1062,11 +1091,6 @@ impl Width {
         WIDTH.is_cjk.store(is_cjk, Ordering::Relaxed);
     }
 }
-
-// Serializes tests that modify or rely on the global CJK ambiguous width setting
-// (via `Width::set_cjk`) to avoid flakiness in parallel execution.
-#[cfg(test)]
-pub(crate) static WIDTH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -1392,6 +1416,24 @@ mod tests {
         assert_eq!(&buf[0], "abcdefghij\u{0308}");
     }
 
+    #[cfg(feature = "unicode-width")]
+    #[test]
+    fn wide_message_fits_allocation_after_clipping() {
+        let mut state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+
+        for (template, message, width, expected) in [
+            ("{wide_msg}]", "a界b", 3, "a ]"),
+            ("{wide_msg}]", "🖼️ab", 2, " ]"),
+            ("{wide_msg}", "a界b", 2, "a"),
+        ] {
+            let style = ProgressStyle::with_template(template).unwrap();
+            state.message = TabExpandedString::NoTabs(message.into());
+            let mut lines = Vec::new();
+            style.format_state(&state, &mut lines, width);
+            assert_eq!(&lines[0], expected, "{template} with {message}");
+        }
+    }
+
     #[test]
     fn color_align_truncation() {
         let red = "\x1b[31m";
@@ -1489,7 +1531,6 @@ mod tests {
 
     #[test]
     fn wide_element_style() {
-        let _guard = WIDTH_TEST_LOCK.lock().unwrap();
         set_colors_enabled(true);
 
         const CHARS: &str = "=>-";
@@ -1564,61 +1605,46 @@ mod tests {
     #[cfg(feature = "unicode-width")]
     #[test]
     fn width_char() {
-        let _guard = WIDTH_TEST_LOCK.lock().unwrap();
-        // Default (false)
-        assert_eq!(WIDTH.char('A'), 1);
-        assert_eq!(WIDTH.char('█'), 1);
-        assert_eq!(WIDTH.char('あ'), 2);
-        assert_eq!(WIDTH.char('\r'), 0);
+        let width = Width::new();
+        assert_eq!(width.char('A'), 1);
+        assert_eq!(width.char('█'), 1);
+        assert_eq!(width.char('あ'), 2);
+        assert_eq!(width.char('\r'), 0);
 
-        // Set to true
-        Width::set_default_cjk(true);
-        assert_eq!(WIDTH.char('A'), 1);
-        assert_eq!(WIDTH.char('█'), 2);
-        assert_eq!(WIDTH.char('あ'), 2);
-        assert_eq!(WIDTH.char('\r'), 0);
-
-        // Reset
-        Width::set_default_cjk(false);
+        width.is_cjk.store(true, Ordering::Relaxed);
+        assert_eq!(width.char('A'), 1);
+        assert_eq!(width.char('█'), 2);
+        assert_eq!(width.char('あ'), 2);
+        assert_eq!(width.char('\r'), 0);
     }
 
     #[cfg(feature = "unicode-width")]
     #[test]
     fn width_str() {
-        let _guard = WIDTH_TEST_LOCK.lock().unwrap();
-        // Default (false)
-        assert_eq!(WIDTH.str("A"), 1);
-        assert_eq!(WIDTH.str("█"), 1);
-        assert_eq!(WIDTH.str("あ"), 2);
+        let width = Width::new();
+        assert_eq!(width.str("A"), 1);
+        assert_eq!(width.str("█"), 1);
+        assert_eq!(width.str("あ"), 2);
 
-        // Set to true
-        Width::set_default_cjk(true);
-        assert_eq!(WIDTH.str("A"), 1);
-        assert_eq!(WIDTH.str("█"), 2);
-        assert_eq!(WIDTH.str("あ"), 2);
-
-        // Reset
-        Width::set_default_cjk(false);
+        width.is_cjk.store(true, Ordering::Relaxed);
+        assert_eq!(width.str("A"), 1);
+        assert_eq!(width.str("█"), 2);
+        assert_eq!(width.str("あ"), 2);
     }
 
     #[cfg(feature = "unicode-width")]
     #[test]
     fn width_ansi_str() {
-        let _guard = WIDTH_TEST_LOCK.lock().unwrap();
-        // Default (false)
-        assert_eq!(WIDTH.ansi_str("A"), 1);
-        assert_eq!(WIDTH.ansi_str("█"), 1);
-        assert_eq!(WIDTH.ansi_str("あ"), 2);
-        assert_eq!(WIDTH.ansi_str("\u{1b}[31m█\u{1b}[0m"), 1); // with ANSI
+        let width = Width::new();
+        assert_eq!(width.ansi_str("A"), 1);
+        assert_eq!(width.ansi_str("█"), 1);
+        assert_eq!(width.ansi_str("あ"), 2);
+        assert_eq!(width.ansi_str("\u{1b}[31m█\u{1b}[0m"), 1);
 
-        // Set to true
-        Width::set_default_cjk(true);
-        assert_eq!(WIDTH.ansi_str("A"), 1);
-        assert_eq!(WIDTH.ansi_str("█"), 2);
-        assert_eq!(WIDTH.ansi_str("あ"), 2);
-        assert_eq!(WIDTH.ansi_str("\u{1b}[31m█\u{1b}[0m"), 2); // with ANSI
-
-        // Reset
-        Width::set_default_cjk(false);
+        width.is_cjk.store(true, Ordering::Relaxed);
+        assert_eq!(width.ansi_str("A"), 1);
+        assert_eq!(width.ansi_str("█"), 2);
+        assert_eq!(width.ansi_str("あ"), 2);
+        assert_eq!(width.ansi_str("\u{1b}[31m█\u{1b}[0m"), 2);
     }
 }
