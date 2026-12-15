@@ -249,11 +249,11 @@ impl MultiProgress {
     /// will have no effect.
     ///
     /// If `before` is not a member of this [`MultiProgress`] (for example because it was
-    /// removed), the progress bar is added to the end of the list, like [`MultiProgress::add`].
+    /// removed), the progress bar is added to the start of the list.
     pub fn insert_before(&self, before: &ProgressBar, pb: ProgressBar) -> ProgressBar {
         let location = match self.member_index(before) {
             Some(idx) => InsertLocation::Before(idx),
-            None => InsertLocation::End,
+            None => InsertLocation::Start,
         };
         self.internalize(location, pb)
     }
@@ -553,6 +553,7 @@ impl MultiState {
         };
 
         match location {
+            InsertLocation::Start => self.ordering.insert(0, idx),
             InsertLocation::End => self.ordering.push(idx),
             InsertLocation::Index(pos) => {
                 let pos = Ord::min(pos, self.ordering.len());
@@ -704,6 +705,7 @@ pub enum MultiProgressAlignment {
 }
 
 enum InsertLocation {
+    Start,
     End,
     Index(usize),
     IndexFromBack(usize),
@@ -916,7 +918,8 @@ mod tests {
         let p0 = mp.add(ProgressBar::new(1));
         let p1 = mp.add(ProgressBar::new(1));
 
-        // A removed bar is no longer a member, so the new bar goes to the end instead of panicking.
+        // A removed bar is no longer a member. `insert_before` falls back to the start and
+        // `insert_after` to the end, instead of panicking.
         mp.remove(&p0);
         let p2 = mp.insert_before(&p0, ProgressBar::new(1));
         let p3 = mp.insert_after(&p0, ProgressBar::new(1));
@@ -927,10 +930,12 @@ mod tests {
         let p4 = mp.insert_before(&o0, ProgressBar::new(1));
         let p5 = mp.insert_after(&ProgressBar::new(1), ProgressBar::new(1));
 
-        assert_eq!(p1.visual_index(), Some(0));
+        // p4 and p2 were inserted before a non-member, so they lead. p3 and p5 were inserted
+        // after a non-member, so they trail. p1 is the bar that was already present.
+        assert_eq!(p4.visual_index(), Some(0));
         assert_eq!(p2.visual_index(), Some(1));
-        assert_eq!(p3.visual_index(), Some(2));
-        assert_eq!(p4.visual_index(), Some(3));
+        assert_eq!(p1.visual_index(), Some(2));
+        assert_eq!(p3.visual_index(), Some(3));
         assert_eq!(p5.visual_index(), Some(4));
         assert_eq!(p0.visual_index(), None);
         assert_eq!(o0.visual_index(), Some(0));
@@ -938,7 +943,10 @@ mod tests {
 
         // The state is still consistent and can be used afterwards.
         mp.remove(&p1);
-        assert_eq!(p2.visual_index(), Some(0));
+        assert_eq!(p4.visual_index(), Some(0));
+        assert_eq!(p2.visual_index(), Some(1));
+        assert_eq!(p3.visual_index(), Some(2));
+        assert_eq!(p5.visual_index(), Some(3));
     }
 
     #[test]
