@@ -519,24 +519,8 @@ impl DrawState {
             return Ok(());
         }
 
-        if !self.lines.is_empty() && self.move_cursor {
-            // Move up to first line (assuming the last line doesn't contain a '\n') and then move to then front of the line
-            term.move_cursor_up(bar_count.as_usize().saturating_sub(1))?;
-            term.write_str("\r")?;
-        } else {
-            // Fork of console::clear_last_lines that assumes that the last line doesn't contain a '\n'
-            let n = bar_count.as_usize();
-            term.move_cursor_up(n.saturating_sub(1))?;
-            for i in 0..n {
-                term.clear_line()?;
-                if i + 1 != n {
-                    term.move_cursor_down(1)?;
-                }
-            }
-            term.move_cursor_up(n.saturating_sub(1))?;
-        }
-
         let term_width = term.width() as usize;
+        let term_height = VisualLines::from(usize::from(term.height()));
 
         // Here we calculate the terminal vertical real estate that the state requires
         let full_height = self.visual_line_count(.., term_width);
@@ -544,15 +528,70 @@ impl DrawState {
         let shift = match self.alignment {
             // If we align to the bottom and the new height is less than before, clear the lines
             // that are not used by the new content.
-            MultiProgressAlignment::Bottom if full_height < *bar_count => {
-                let shift = *bar_count - full_height;
-                for _ in 0..shift.as_usize() {
-                    term.write_line("")?;
-                }
-                shift
-            }
+            MultiProgressAlignment::Bottom if full_height < *bar_count => *bar_count - full_height,
             _ => VisualLines::default(),
         };
+
+        let drawn_height = if self.move_cursor && !self.lines.is_empty() {
+            let mut drawn = VisualLines::default();
+            let mut bar_height = VisualLines::default();
+            for line in &self.lines {
+                let height = line.wrapped_height(term_width);
+                if matches!(line, LineType::Bar(_)) {
+                    if bar_height + height > term_height {
+                        break;
+                    }
+                    bar_height += height;
+                }
+                drawn += height;
+            }
+            drawn
+        } else {
+            VisualLines::default()
+        };
+
+        let use_move_cursor = self.move_cursor && drawn_height.as_usize() > 0;
+        let prev_lines = bar_count.as_usize();
+
+        if use_move_cursor {
+            if prev_lines > 0 {
+                let total_drawn = (drawn_height + shift).as_usize();
+                let extra = prev_lines.saturating_sub(total_drawn);
+                if extra > 0 {
+                    // Clear lines below the new output from bottom to top, then move up to the
+                    // first line.
+                    for i in 0..extra {
+                        term.clear_line()?;
+                        if i + 1 < extra {
+                            term.move_cursor_up(1)?;
+                        }
+                    }
+                    term.move_cursor_up(total_drawn)?;
+                } else {
+                    // Move up to first line (assuming the last line doesn't contain a '\n') and
+                    // then move to the front of the line.
+                    term.move_cursor_up(prev_lines - 1)?;
+                }
+                term.write_str("\r")?;
+            }
+        } else {
+            // Fork of console::clear_last_lines that assumes that the last line doesn't contain a '\n'
+            term.move_cursor_up(prev_lines.saturating_sub(1))?;
+            for i in 0..prev_lines {
+                term.clear_line()?;
+                if i + 1 != prev_lines {
+                    term.move_cursor_down(1)?;
+                }
+            }
+            term.move_cursor_up(prev_lines.saturating_sub(1))?;
+        }
+
+        for _ in 0..shift.as_usize() {
+            if use_move_cursor {
+                term.clear_line()?;
+            }
+            term.write_line("")?;
+        }
 
         // Accumulate the displayed height in here. This differs from `full_height` in that it will
         // accurately reflect the number of lines that have been displayed on the terminal, if the
@@ -566,20 +605,20 @@ impl DrawState {
             // Check here for bar lines that exceed the terminal height
             if matches!(line, LineType::Bar(_)) {
                 // Stop here if printing this bar would exceed the terminal height
-                if real_height + metrics.height > term.height().into() {
+                if real_height + metrics.height > term_height {
                     break;
                 }
 
                 real_height += metrics.height;
             }
 
-            if last_line_width.is_some() && !self.move_cursor {
+            if last_line_width.is_some() && !use_move_cursor {
                 term.write_line("")?;
             }
 
             term.write_str(line.as_ref())?;
 
-            if self.move_cursor {
+            if use_move_cursor {
                 // In move_cursor mode lines are updated without clearing first, so pad every
                 // line to clear trailing characters from longer previous draws (#790).
                 write_line_filler(term, term_width, metrics.last_line_width)?;
@@ -588,7 +627,7 @@ impl DrawState {
             last_line_width = Some(metrics.last_line_width);
         }
 
-        if !self.move_cursor {
+        if !use_move_cursor {
             if let Some(last_line_width) = last_line_width {
                 // For the last line of the output, keep the cursor on the right terminal
                 // side so that next user writes/prints will happen on the next line
