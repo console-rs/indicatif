@@ -32,7 +32,7 @@ pub struct ProgressStyle {
     // how unicode-big each char in progress_chars is
     char_width: usize,
     tab_width: usize,
-    pub(crate) format_map: HashMap<&'static str, Box<dyn ProgressTracker>>,
+    pub(crate) format_map: HashMap<&'static str, CustomFormatKey>,
 }
 
 impl ProgressStyle {
@@ -143,15 +143,62 @@ impl ProgressStyle {
 
     /// Adds a custom key that owns a [`ProgressTracker`] to the template
     pub fn with_key<S: ProgressTracker + 'static>(mut self, key: &'static str, f: S) -> Self {
-        self.format_map.insert(key, Box::new(f));
+        self.format_map
+            .insert(key, CustomFormatKey::Normal(Box::new(f)));
         self
+    }
+
+    /// Adds a custom key that owns a [`WidthAwareProgressRenderer`] to the template
+    ///
+    /// The renderer receives the remaining width in terminal columns, capped by
+    /// any explicit placeholder width. Its output is padded or truncated to that
+    /// width using the placeholder's alignment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a template line uses a custom width-aware key alongside
+    /// another width-aware placeholder, including a second use of the same key.
+    /// The built-in `wide_bar` and `wide_msg` are width-aware unless overridden
+    /// with [`Self::with_key`]. Register such overrides before the width-aware key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::fmt::Write;
+    /// use indicatif::{ProgressBar, ProgressState, ProgressStyle};
+    ///
+    /// let style = ProgressStyle::with_template("[{fill}] {percent}%")?
+    ///     .with_width_aware_key("fill", |state: &ProgressState, width: usize, out: &mut dyn Write| {
+    ///         let filled = (state.fraction() * width as f32) as usize;
+    ///         out.write_str(&"#".repeat(filled)).unwrap();
+    ///     })?;
+    /// let bar = ProgressBar::new(100).with_style(style);
+    /// bar.set_position(25);
+    /// # Ok::<(), indicatif::style::TemplateError>(())
+    /// ```
+    pub fn with_width_aware_key<S: WidthAwareProgressRenderer + 'static>(
+        mut self,
+        key: &'static str,
+        f: S,
+    ) -> Result<Self, TemplateError> {
+        self.format_map
+            .insert(key, CustomFormatKey::WidthAware(Box::new(f)));
+        self.template.validate_width_aware_keys(&self.format_map)?;
+        Ok(self)
     }
 
     /// Sets the template string for the progress bar
     ///
     /// Review the [list of template keys](../index.html#templates) for more information.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid template syntax or conflicting placeholders
+    /// as described in [`Self::with_width_aware_key`].
     pub fn template(mut self, s: &str) -> Result<Self, TemplateError> {
-        self.template = Template::from_str(s)?;
+        let template = Template::from_str(s)?;
+        template.validate_width_aware_keys(&self.format_map)?;
+        self.template = template;
         Ok(self)
     }
 
@@ -248,10 +295,22 @@ impl ProgressStyle {
                     alt_style,
                 } => {
                     buf.clear();
-                    if let Some(tracker) = self.format_map.get(key.as_str()) {
-                        tracker.write(state, &mut TabRewriter(&mut buf, self.tab_width));
-                    } else {
-                        match key.as_str() {
+                    let mut padding_width = *width;
+                    let custom = self.format_map.get(key.as_str());
+                    match custom {
+                        Some(CustomFormatKey::Normal(tracker)) => {
+                            tracker.write(state, &mut TabRewriter(&mut buf, self.tab_width));
+                        }
+                        Some(CustomFormatKey::WidthAware(renderer)) => {
+                            wide = Some(WideElement::Custom {
+                                renderer: renderer.as_ref(),
+                                align: *align,
+                                max_width: *width,
+                            });
+                            padding_width = None;
+                            buf.push('\x00');
+                        }
+                        None => match key.as_str() {
                             "wide_bar" => {
                                 wide = Some(WideElement::Bar { style, alt_style });
                                 buf.push('\x00');
@@ -272,7 +331,7 @@ impl ProgressStyle {
                                 wide = Some(WideElement::Message { align });
                                 buf.push('\x00');
                             }
-                            "msg" => buf.push_str(state.message.expanded()),
+                            "msg" => buf.push_str(state.message()),
                             "prefix" => buf.push_str(state.prefix.expanded()),
                             "pos" => buf.write_fmt(format_args!("{pos}")).unwrap(),
                             "human_pos" => {
@@ -362,20 +421,20 @@ impl ProgressStyle {
                                 .write_fmt(format_args!("{:#}", HumanDuration(state.duration())))
                                 .unwrap(),
                             _ => (),
-                        }
-                    };
+                        },
+                    }
 
-                    // `format_bar` styles the bar's segments itself.
-                    let style = match key.as_str() {
-                        "bar" | "wide_bar" => None,
+                    // Built-in bars style their segments during rendering.
+                    let style = match (custom, key.as_str()) {
+                        (None, "bar" | "wide_bar") => None,
                         _ => style.as_ref(),
                     };
 
-                    match width {
+                    match padding_width {
                         Some(width) => {
                             let padded = PaddedStringDisplay {
                                 str: &buf,
-                                width: *width as usize,
+                                width: width as usize,
                                 align: *align,
                                 truncate: *truncate,
                             };
@@ -394,13 +453,13 @@ impl ProgressStyle {
                 }
                 TemplatePart::Literal(s) => cur.push_str(s.expanded()),
                 TemplatePart::NewLine => {
-                    self.push_line(lines, &mut cur, state, &mut buf, target_width, &wide);
+                    self.push_line(lines, &mut cur, state, &mut buf, target_width, wide.take());
                 }
             }
         }
 
         if !cur.is_empty() {
-            self.push_line(lines, &mut cur, state, &mut buf, target_width, &wide);
+            self.push_line(lines, &mut cur, state, &mut buf, target_width, wide.take());
         }
     }
 
@@ -412,7 +471,7 @@ impl ProgressStyle {
         state: &ProgressState,
         buf: &mut String,
         target_width: u16,
-        wide: &Option<WideElement>,
+        wide: Option<WideElement<'_>>,
     ) {
         let expanded = match wide {
             Some(inner) => inner.expand(mem::take(cur), self, state, buf, target_width),
@@ -434,6 +493,28 @@ impl ProgressStyle {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum CustomFormatKey {
+    Normal(Box<dyn ProgressTracker>),
+    WidthAware(Box<dyn WidthAwareProgressRenderer>),
+}
+
+impl CustomFormatKey {
+    pub(crate) fn tick(&mut self, state: &ProgressState, now: Instant) {
+        match self {
+            Self::Normal(tracker) => tracker.tick(state, now),
+            Self::WidthAware(renderer) => renderer.tick(state, now),
+        }
+    }
+
+    pub(crate) fn reset(&mut self, state: &ProgressState, now: Instant) {
+        match self {
+            Self::Normal(tracker) => tracker.reset(state, now),
+            Self::WidthAware(renderer) => renderer.reset(state, now),
+        }
+    }
+}
+
 struct TabRewriter<'a>(&'a mut dyn fmt::Write, usize);
 
 impl Write for TabRewriter<'_> {
@@ -451,6 +532,11 @@ enum WideElement<'a> {
     },
     Message {
         align: &'a Alignment,
+    },
+    Custom {
+        renderer: &'a dyn WidthAwareProgressRenderer,
+        align: Alignment,
+        max_width: Option<u16>,
     },
 }
 
@@ -485,24 +571,25 @@ impl WideElement<'_> {
                 ),
             ),
             WideElement::Message { align } => {
-                buf.clear();
-                buf.write_fmt(format_args!(
-                    "{}",
-                    PaddedStringDisplay {
-                        str: state.message.expanded(),
-                        width: left,
-                        align: *align,
-                        truncate: true,
-                    }
-                ))
-                .unwrap();
+                let fitted = PaddedStringDisplay::fit(state.message(), left, *align);
 
                 let trimmed = match cur.as_bytes().last() == Some(&b'\x00') {
-                    true => buf.trim_end(),
-                    false => buf,
+                    true => fitted.trim_end(),
+                    false => &fitted,
                 };
 
                 cur.replace('\x00', trimmed)
+            }
+            Self::Custom {
+                renderer,
+                align,
+                max_width,
+            } => {
+                let width = left.min(max_width.map_or(left, usize::from));
+                buf.clear();
+                renderer.write(state, width, &mut TabRewriter(buf, style.tab_width));
+                let fitted = PaddedStringDisplay::fit(buf, width, align);
+                cur.replace('\x00', &fitted)
             }
         }
     }
@@ -520,6 +607,45 @@ impl Template {
                 s.set_tab_width(new_tab_width);
             }
         }
+    }
+
+    fn validate_width_aware_keys(
+        &self,
+        format_map: &HashMap<&'static str, CustomFormatKey>,
+    ) -> Result<(), TemplateError> {
+        let lines = self
+            .parts
+            .split(|part| matches!(part, TemplatePart::NewLine));
+        for (line, parts) in lines.enumerate() {
+            let mut first_wide: Option<(&str, bool)> = None;
+            for part in parts {
+                let TemplatePart::Placeholder { key, .. } = part else {
+                    continue;
+                };
+                let key = key.as_str();
+                let custom = match format_map.get(key) {
+                    Some(CustomFormatKey::WidthAware(_)) => true,
+                    // Handle user overriding meaning of 'wide_bar' or 'wide_msg'
+                    None if matches!(key, "wide_bar" | "wide_msg") => false,
+                    _ => continue,
+                };
+
+                match first_wide {
+                    Some((first, first_custom)) if first_custom || custom => {
+                        return Err(TemplateError {
+                            kind: TemplateErrorKind::ConflictingWideKeys {
+                                line: line + 1,
+                                first: first.into(),
+                                second: key.into(),
+                            },
+                        });
+                    }
+                    None => first_wide = Some((key, custom)),
+                    _ => (),
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -598,10 +724,7 @@ impl FromStr for Template {
                 // Width and precision are limited to `u16`, like the arguments of Rust's own
                 // formatting machinery; anything larger can't be parsed or rendered.
                 (st @ (Align | Width), c @ '0'..='9') if !fits_u16(&buf, c) => {
-                    return Err(TemplateError {
-                        state: st,
-                        next: Some(c),
-                    })
+                    return Err(TemplateError::syntax(st, Some(c)))
                 }
                 (Align, c @ '0'..='9') => (Width, Some(c)),
                 (Align | Width, '!') => {
@@ -618,10 +741,7 @@ impl FromStr for Template {
                 // while anything else starts the first style.
                 (Dot, '}') => (Literal, None),
                 (st @ (Dot | Precision), c @ '0'..='9') if !fits_u16(&buf, c) => {
-                    return Err(TemplateError {
-                        state: st,
-                        next: Some(c),
-                    })
+                    return Err(TemplateError::syntax(st, Some(c)))
                 }
                 (Dot, c @ '0'..='9') => (Precision, Some(c)),
                 (Dot, c) => (FirstStyle, Some(c)),
@@ -629,23 +749,13 @@ impl FromStr for Template {
                 (Precision, c @ '0'..='9') => (Precision, Some(c)),
                 // A second dot ends the precision and starts the first style.
                 (Precision, '.') => (FirstStyle, None),
-                (Precision, c) => {
-                    return Err(TemplateError {
-                        next: Some(c),
-                        state: Precision,
-                    })
-                }
+                (Precision, c) => return Err(TemplateError::syntax(Precision, Some(c))),
                 (FirstStyle, '/') => (AltStyle, None),
                 (FirstStyle, '}') => (Literal, None),
                 (FirstStyle, c) => (FirstStyle, Some(c)),
                 (AltStyle, '}') => (Literal, None),
                 (AltStyle, c) => (AltStyle, Some(c)),
-                (st, c) => {
-                    return Err(TemplateError {
-                        state: st,
-                        next: Some(c),
-                    })
-                }
+                (st, c) => return Err(TemplateError::syntax(st, Some(c))),
             };
 
             match (state, new.0) {
@@ -710,7 +820,7 @@ impl FromStr for Template {
                 }
                 Ok(Self { parts })
             }
-            _ => Err(TemplateError { state, next: None }),
+            _ => Err(TemplateError::syntax(state, None)),
         }
     }
 }
@@ -737,30 +847,60 @@ fn fits_u16(buf: &str, c: char) -> bool {
     shifted.checked_add(digit as u16).is_some()
 }
 
+/// An error in template syntax or width-aware placeholder usage.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TemplateError {
-    state: State,
-    next: Option<char>,
+    kind: TemplateErrorKind,
+}
+
+impl TemplateError {
+    fn syntax(state: State, next: Option<char>) -> Self {
+        Self {
+            kind: TemplateErrorKind::Syntax { state, next },
+        }
+    }
 }
 
 impl fmt::Display for TemplateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.next {
-            Some(c) => write!(
+        match &self.kind {
+            TemplateErrorKind::Syntax {
+                state,
+                next: Some(c),
+            } => write!(
                 f,
-                "TemplateError: unexpected character {:?} in state {:?}",
-                c, self.state
+                "TemplateError: unexpected character {c:?} in state {state:?}"
             ),
-            None => write!(
+            TemplateErrorKind::Syntax { state, next: None } => write!(
                 f,
-                "TemplateError: unexpected end of template in state {:?}",
-                self.state
+                "TemplateError: unexpected end of template in state {state:?}"
+            ),
+            TemplateErrorKind::ConflictingWideKeys {
+                line,
+                first,
+                second,
+            } => write!(
+                f,
+                "TemplateError: {{{first}}} and {{{second}}} both use the remaining width on line {line}"
             ),
         }
     }
 }
 
 impl std::error::Error for TemplateError {}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TemplateErrorKind {
+    Syntax {
+        state: State,
+        next: Option<char>,
+    },
+    ConflictingWideKeys {
+        line: usize,
+        first: Box<str>,
+        second: Box<str>,
+    },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TemplatePart {
@@ -841,6 +981,47 @@ struct PaddedStringDisplay<'a> {
     width: usize,
     align: Alignment,
     truncate: bool,
+}
+
+impl<'a> PaddedStringDisplay<'a> {
+    /// Fits text to `width` columns, padding after clipping if needed.
+    ///
+    /// `Display::fmt` pads short input and writes clipped text directly, so
+    /// clipping a wide character can leave unused columns.
+    fn fit(str: &'a str, width: usize, align: Alignment) -> String {
+        let mut display = Self {
+            str,
+            width,
+            align,
+            truncate: true,
+        };
+        let mut fitted = display.to_string();
+
+        // Clipping uses individual character widths. A retained sequence can
+        // still be wider when measured as a string, so narrow the window.
+        let mut cols = WIDTH.ansi_str(&fitted);
+        while cols > width {
+            display.width = display.width.saturating_sub(cols - width);
+            if display.width == 0 {
+                return " ".repeat(width);
+            }
+            fitted = display.to_string();
+            cols = WIDTH.ansi_str(&fitted);
+        }
+
+        if cols < width {
+            // A wide character straddling the clipping boundary can leave a gap.
+            return PaddedStringDisplay {
+                str: &fitted,
+                width,
+                align,
+                truncate: false,
+            }
+            .to_string();
+        }
+
+        fitted
+    }
 }
 
 impl fmt::Display for PaddedStringDisplay<'_> {
@@ -947,6 +1128,41 @@ where
 
     fn write(&self, state: &ProgressState, w: &mut dyn fmt::Write) {
         (self)(state, w);
+    }
+}
+
+/// Trait for defining width-aware stateful or stateless formatters
+pub trait WidthAwareProgressRenderer: Send + Sync {
+    /// Creates a new instance of the progress tracker
+    fn clone_box(&self) -> Box<dyn WidthAwareProgressRenderer>;
+    /// Notifies the progress tracker of a tick event
+    fn tick(&mut self, state: &ProgressState, now: Instant);
+    /// Notifies the progress tracker of a reset event
+    fn reset(&mut self, state: &ProgressState, now: Instant);
+    /// Writes a single line of output with `width` available terminal columns.
+    fn write(&self, state: &ProgressState, width: usize, w: &mut dyn fmt::Write);
+}
+
+impl Clone for Box<dyn WidthAwareProgressRenderer> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+impl<F> WidthAwareProgressRenderer for F
+where
+    F: Fn(&ProgressState, usize, &mut dyn fmt::Write) + Send + Sync + Clone + 'static,
+{
+    fn clone_box(&self) -> Box<dyn WidthAwareProgressRenderer> {
+        Box::new(self.clone())
+    }
+
+    fn tick(&mut self, _: &ProgressState, _: Instant) {}
+
+    fn reset(&mut self, _: &ProgressState, _: Instant) {}
+
+    fn write(&self, state: &ProgressState, width: usize, w: &mut dyn fmt::Write) {
+        (self)(state, width, w);
     }
 }
 
@@ -1063,11 +1279,6 @@ impl Width {
     }
 }
 
-// Serializes tests that modify or rely on the global CJK ambiguous width setting
-// (via `Width::set_cjk`) to avoid flakiness in parallel execution.
-#[cfg(test)]
-pub(crate) static WIDTH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1130,6 +1341,26 @@ mod tests {
         pb.finish_and_clear();
     }
 
+    #[test]
+    fn overridden_bar_keys_use_placeholder_style() {
+        set_colors_enabled(true);
+
+        let style = ProgressStyle::with_template("{bar:.red} [{wide_bar:.green}]")
+            .unwrap()
+            .with_key("bar", |_: &ProgressState, out: &mut dyn Write| {
+                out.write_char('X').unwrap();
+            })
+            .with_width_aware_key("wide_bar", |_: &ProgressState, _, out: &mut dyn Write| {
+                out.write_char('Y').unwrap();
+            })
+            .unwrap();
+        let state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+        let mut lines = Vec::new();
+
+        style.format_state(&state, &mut lines, 8);
+        assert_eq!(&lines[0], "\x1b[31mX\x1b[0m [\x1b[32mY   \x1b[0m]");
+    }
+
     use crate::state::TabExpandedString;
 
     #[test]
@@ -1142,11 +1373,15 @@ mod tests {
         let mut style = ProgressStyle::default_bar();
         style.format_map.insert(
             "foo",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "FOO").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "FOO").unwrap()
+            })),
         );
         style.format_map.insert(
             "bar",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "BAR").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "BAR").unwrap()
+            })),
         );
 
         style.template = Template::from_str("{{ {foo} {bar} }}").unwrap();
@@ -1169,7 +1404,9 @@ mod tests {
         let mut style = ProgressStyle::default_bar();
         style.format_map.insert(
             "foo",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "FOO").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "FOO").unwrap()
+            })),
         );
 
         style.template = Template::from_str("Log { level: {foo} }").unwrap();
@@ -1186,66 +1423,39 @@ mod tests {
     fn test_expand_template_unclosed_eof() {
         assert_eq!(
             Template::from_str("Log {").unwrap_err(),
-            TemplateError {
-                state: State::MaybeOpen,
-                next: None,
-            }
+            TemplateError::syntax(State::MaybeOpen, None)
         );
         assert_eq!(
             Template::from_str("{").unwrap_err(),
-            TemplateError {
-                state: State::MaybeOpen,
-                next: None,
-            }
+            TemplateError::syntax(State::MaybeOpen, None)
         );
         assert_eq!(
             Template::from_str("{foo} {").unwrap_err(),
-            TemplateError {
-                state: State::MaybeOpen,
-                next: None,
-            }
+            TemplateError::syntax(State::MaybeOpen, None)
         );
         assert_eq!(
             Template::from_str("Log {unclosed").unwrap_err(),
-            TemplateError {
-                state: State::Key,
-                next: None,
-            }
+            TemplateError::syntax(State::Key, None)
         );
         assert_eq!(
             Template::from_str("{unclosed").unwrap_err(),
-            TemplateError {
-                state: State::Key,
-                next: None,
-            }
+            TemplateError::syntax(State::Key, None)
         );
         assert_eq!(
             Template::from_str("{foo:").unwrap_err(),
-            TemplateError {
-                state: State::Align,
-                next: None,
-            }
+            TemplateError::syntax(State::Align, None)
         );
         assert_eq!(
             Template::from_str("{foo:5").unwrap_err(),
-            TemplateError {
-                state: State::Width,
-                next: None,
-            }
+            TemplateError::syntax(State::Width, None)
         );
         assert_eq!(
             Template::from_str("{foo:.red").unwrap_err(),
-            TemplateError {
-                state: State::FirstStyle,
-                next: None,
-            }
+            TemplateError::syntax(State::FirstStyle, None)
         );
         assert_eq!(
             Template::from_str("{foo:.red/blue").unwrap_err(),
-            TemplateError {
-                state: State::AltStyle,
-                next: None,
-            }
+            TemplateError::syntax(State::AltStyle, None)
         );
 
         let err = Template::from_str("Log {").unwrap_err();
@@ -1263,17 +1473,11 @@ mod tests {
     fn test_expand_template_out_of_range_numbers() {
         assert_eq!(
             Template::from_str("{msg:65536}").unwrap_err(),
-            TemplateError {
-                state: State::Width,
-                next: Some('6'),
-            }
+            TemplateError::syntax(State::Width, Some('6'))
         );
         assert_eq!(
             Template::from_str("{percent:.65536}").unwrap_err(),
-            TemplateError {
-                state: State::Precision,
-                next: Some('6'),
-            }
+            TemplateError::syntax(State::Precision, Some('6'))
         );
     }
 
@@ -1307,7 +1511,9 @@ mod tests {
         let mut style = ProgressStyle::default_bar();
         style.format_map.insert(
             "foo",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "XXX").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "XXX").unwrap()
+            })),
         );
 
         style.template = Template::from_str("{foo:5}").unwrap();
@@ -1343,7 +1549,9 @@ mod tests {
         let mut style = ProgressStyle::default_bar();
         style.format_map.insert(
             "foo",
-            Box::new(|_: &ProgressState, w: &mut dyn Write| write!(w, "XXX").unwrap()),
+            CustomFormatKey::Normal(Box::new(|_: &ProgressState, w: &mut dyn Write| {
+                write!(w, "XXX").unwrap()
+            })),
         );
 
         style.template = Template::from_str("{foo:.red.on_blue}").unwrap();
@@ -1378,6 +1586,114 @@ mod tests {
         assert_eq!(&buf[0], "fghijklmno");
     }
 
+    #[test]
+    fn width_aware_key_rejects_other_wide_placeholders_on_its_line() {
+        for (template, first, second) in [
+            ("header\n{wide_bar} {custom}", "wide_bar", "custom"),
+            ("header\n{custom} {wide_msg}", "custom", "wide_msg"),
+            ("header\n{custom} {custom}", "custom", "custom"),
+        ] {
+            let err = ProgressStyle::with_template(template)
+                .unwrap()
+                .with_width_aware_key("custom", |_: &ProgressState, _, _: &mut dyn Write| {})
+                .err()
+                .unwrap();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "TemplateError: {{{first}}} and {{{second}}} both use the remaining width on line 2"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn changing_template_respects_width_aware_registrations() {
+        let render = |_: &ProgressState, _, _: &mut dyn Write| {};
+        let style = ProgressStyle::default_spinner()
+            .with_width_aware_key("first", render)
+            .unwrap()
+            .with_width_aware_key("second", render)
+            .unwrap();
+
+        let style = style
+            .template("{first}\n{second}\n{wide_bar} {wide_msg}")
+            .unwrap();
+        assert!(style.template("{first} {second}").is_err());
+    }
+
+    #[test]
+    fn width_aware_key_can_share_a_line_with_an_overridden_wide_bar() {
+        let state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+        let style = ProgressStyle::with_template("{wide_bar} [{custom}]")
+            .unwrap()
+            .with_key("wide_bar", |_: &ProgressState, w: &mut dyn Write| {
+                w.write_str("fixed").unwrap();
+            })
+            .with_width_aware_key("custom", |_: &ProgressState, width, w: &mut dyn Write| {
+                assert_eq!(width, 4);
+                w.write_char('x').unwrap();
+            })
+            .unwrap();
+
+        let mut lines = Vec::new();
+        style.format_state(&state, &mut lines, 12);
+        assert_eq!(&lines[0], "fixed [x   ]");
+    }
+
+    #[test]
+    fn width_aware_key_fits_allocation() {
+        let state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+
+        for (template, rendered, allocation, expected) in [
+            ("[{custom}]", "x", 5, "[x    ]"),
+            ("[{custom:^}]", "ab", 5, "[ ab  ]"),
+            ("[{custom:>}]", "x", 5, "[    x]"),
+            ("[{custom:^}]", "abcdefgh", 5, "[bcdef]"),
+            ("[{custom:>}]", "abcdefg", 5, "[cdefg]"),
+            (
+                "[{custom:3}]",
+                "\x1b[31mabcdef\x1b[0m",
+                3,
+                "[\x1b[31mabc\x1b[0m]",
+            ),
+            ("[{custom:9}]", "x", 5, "[x    ]"),
+            ("[{custom:0}]", "x", 0, "[]"),
+        ] {
+            let style = ProgressStyle::with_template(template)
+                .unwrap()
+                .with_width_aware_key(
+                    "custom",
+                    move |_: &ProgressState, width, w: &mut dyn Write| {
+                        assert_eq!(width, allocation, "{template}");
+                        w.write_str(rendered).unwrap();
+                    },
+                )
+                .unwrap();
+            let mut lines = Vec::new();
+            style.format_state(&state, &mut lines, 7);
+            assert_eq!(&lines[0], expected, "{template}");
+        }
+    }
+
+    #[cfg(feature = "unicode-width")]
+    #[test]
+    fn width_aware_key_pads_after_clipping_wide_characters() {
+        let state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+
+        for (rendered, target_width, expected) in [("a界b", 4, "[a ]"), ("🖼️ab", 3, "[ ]")] {
+            let style = ProgressStyle::with_template("[{custom}]")
+                .unwrap()
+                .with_width_aware_key("custom", move |_: &ProgressState, _, w: &mut dyn Write| {
+                    w.write_str(rendered).unwrap()
+                })
+                .unwrap();
+            let mut lines = Vec::new();
+            style.format_state(&state, &mut lines, target_width);
+            assert_eq!(&lines[0], expected, "{rendered}");
+        }
+    }
+
     #[cfg(feature = "unicode-width")]
     #[test]
     fn combining_diacritical_truncation() {
@@ -1390,6 +1706,24 @@ mod tests {
         state.message = TabExpandedString::NoTabs("abcdefghij\u{0308}klmnopqrst".into());
         style.format_state(&state, &mut buf, WIDTH);
         assert_eq!(&buf[0], "abcdefghij\u{0308}");
+    }
+
+    #[cfg(feature = "unicode-width")]
+    #[test]
+    fn wide_message_fits_allocation_after_clipping() {
+        let mut state = ProgressState::new(Some(10), Arc::new(AtomicPosition::new()));
+
+        for (template, message, width, expected) in [
+            ("{wide_msg}]", "a界b", 3, "a ]"),
+            ("{wide_msg}]", "🖼️ab", 2, " ]"),
+            ("{wide_msg}", "a界b", 2, "a"),
+        ] {
+            let style = ProgressStyle::with_template(template).unwrap();
+            state.message = TabExpandedString::NoTabs(message.into());
+            let mut lines = Vec::new();
+            style.format_state(&state, &mut lines, width);
+            assert_eq!(&lines[0], expected, "{template} with {message}");
+        }
     }
 
     #[test]
@@ -1489,7 +1823,6 @@ mod tests {
 
     #[test]
     fn wide_element_style() {
-        let _guard = WIDTH_TEST_LOCK.lock().unwrap();
         set_colors_enabled(true);
 
         const CHARS: &str = "=>-";
@@ -1564,61 +1897,46 @@ mod tests {
     #[cfg(feature = "unicode-width")]
     #[test]
     fn width_char() {
-        let _guard = WIDTH_TEST_LOCK.lock().unwrap();
-        // Default (false)
-        assert_eq!(WIDTH.char('A'), 1);
-        assert_eq!(WIDTH.char('█'), 1);
-        assert_eq!(WIDTH.char('あ'), 2);
-        assert_eq!(WIDTH.char('\r'), 0);
+        let width = Width::new();
+        assert_eq!(width.char('A'), 1);
+        assert_eq!(width.char('█'), 1);
+        assert_eq!(width.char('あ'), 2);
+        assert_eq!(width.char('\r'), 0);
 
-        // Set to true
-        Width::set_default_cjk(true);
-        assert_eq!(WIDTH.char('A'), 1);
-        assert_eq!(WIDTH.char('█'), 2);
-        assert_eq!(WIDTH.char('あ'), 2);
-        assert_eq!(WIDTH.char('\r'), 0);
-
-        // Reset
-        Width::set_default_cjk(false);
+        width.is_cjk.store(true, Ordering::Relaxed);
+        assert_eq!(width.char('A'), 1);
+        assert_eq!(width.char('█'), 2);
+        assert_eq!(width.char('あ'), 2);
+        assert_eq!(width.char('\r'), 0);
     }
 
     #[cfg(feature = "unicode-width")]
     #[test]
     fn width_str() {
-        let _guard = WIDTH_TEST_LOCK.lock().unwrap();
-        // Default (false)
-        assert_eq!(WIDTH.str("A"), 1);
-        assert_eq!(WIDTH.str("█"), 1);
-        assert_eq!(WIDTH.str("あ"), 2);
+        let width = Width::new();
+        assert_eq!(width.str("A"), 1);
+        assert_eq!(width.str("█"), 1);
+        assert_eq!(width.str("あ"), 2);
 
-        // Set to true
-        Width::set_default_cjk(true);
-        assert_eq!(WIDTH.str("A"), 1);
-        assert_eq!(WIDTH.str("█"), 2);
-        assert_eq!(WIDTH.str("あ"), 2);
-
-        // Reset
-        Width::set_default_cjk(false);
+        width.is_cjk.store(true, Ordering::Relaxed);
+        assert_eq!(width.str("A"), 1);
+        assert_eq!(width.str("█"), 2);
+        assert_eq!(width.str("あ"), 2);
     }
 
     #[cfg(feature = "unicode-width")]
     #[test]
     fn width_ansi_str() {
-        let _guard = WIDTH_TEST_LOCK.lock().unwrap();
-        // Default (false)
-        assert_eq!(WIDTH.ansi_str("A"), 1);
-        assert_eq!(WIDTH.ansi_str("█"), 1);
-        assert_eq!(WIDTH.ansi_str("あ"), 2);
-        assert_eq!(WIDTH.ansi_str("\u{1b}[31m█\u{1b}[0m"), 1); // with ANSI
+        let width = Width::new();
+        assert_eq!(width.ansi_str("A"), 1);
+        assert_eq!(width.ansi_str("█"), 1);
+        assert_eq!(width.ansi_str("あ"), 2);
+        assert_eq!(width.ansi_str("\u{1b}[31m█\u{1b}[0m"), 1);
 
-        // Set to true
-        Width::set_default_cjk(true);
-        assert_eq!(WIDTH.ansi_str("A"), 1);
-        assert_eq!(WIDTH.ansi_str("█"), 2);
-        assert_eq!(WIDTH.ansi_str("あ"), 2);
-        assert_eq!(WIDTH.ansi_str("\u{1b}[31m█\u{1b}[0m"), 2); // with ANSI
-
-        // Reset
-        Width::set_default_cjk(false);
+        width.is_cjk.store(true, Ordering::Relaxed);
+        assert_eq!(width.ansi_str("A"), 1);
+        assert_eq!(width.ansi_str("█"), 2);
+        assert_eq!(width.ansi_str("あ"), 2);
+        assert_eq!(width.ansi_str("\u{1b}[31m█\u{1b}[0m"), 2);
     }
 }

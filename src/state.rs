@@ -351,6 +351,11 @@ impl ProgressState {
     pub fn set_len(&mut self, len: u64) {
         self.len = Some(len);
     }
+
+    /// Returns the current message with tabs expanded.
+    pub fn message(&self) -> &str {
+        self.message.expanded()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]

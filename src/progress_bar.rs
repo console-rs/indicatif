@@ -667,7 +667,7 @@ impl ProgressBar {
 
     /// Current message
     pub fn message(&self) -> String {
-        self.state().state.message.expanded().to_string()
+        self.state().state.message().to_string()
     }
 
     /// Current prefix
