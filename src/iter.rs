@@ -332,6 +332,26 @@ impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for ProgressBarIter
         })
     }
 
+    fn is_write_vectored(&self) -> bool {
+        self.it.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.it)
+            .poll_write_vectored(cx, bufs)
+            .map(|res| {
+                res.inspect(|&inc| {
+                    let pos = self.progress.position();
+                    let new = self.seek_max.update_seq(pos, inc as u64);
+                    self.progress.set_position(new);
+                })
+            })
+    }
+
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.it).poll_flush(cx)
     }
@@ -547,6 +567,80 @@ mod test {
         assert_eq!(block_on(empty.next()), None);
         assert!(pb.is_finished());
         assert_eq!(pb.message(), "done");
+    }
+
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn wrapped_async_writer_forwards_vectored_writes_and_counts_only_written_bytes() {
+        use std::io::{self, IoSlice};
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        use tokio::io::AsyncWrite;
+
+        #[derive(Default)]
+        struct VectoredWriter {
+            calls: u8,
+        }
+
+        impl AsyncWrite for VectoredWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                Poll::Ready(Ok(buf.len()))
+            }
+
+            fn is_write_vectored(&self) -> bool {
+                true
+            }
+
+            fn poll_write_vectored(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                bufs: &[IoSlice<'_>],
+            ) -> Poll<io::Result<usize>> {
+                self.calls += 1;
+                match self.calls {
+                    1 => Poll::Pending,
+                    2 => Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
+                    _ => {
+                        assert_eq!(&*bufs[0], b"ab");
+                        assert_eq!(&*bufs[1], b"cde");
+                        // Report a partial write spanning both buffers.
+                        Poll::Ready(Ok(4))
+                    }
+                }
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let pb = ProgressBar::hidden();
+        let mut writer = pb.wrap_async_write(VectoredWriter::default());
+        let mut cx = Context::from_waker(Waker::noop());
+        let bufs = [IoSlice::new(b"ab"), IoSlice::new(b"cde")];
+        assert!(writer.is_write_vectored());
+        assert!(Pin::new(&mut writer)
+            .poll_write_vectored(&mut cx, &bufs)
+            .is_pending());
+        assert_eq!(pb.position(), 0);
+        assert!(matches!(
+            Pin::new(&mut writer).poll_write_vectored(&mut cx, &bufs),
+            Poll::Ready(Err(err)) if err.kind() == io::ErrorKind::BrokenPipe
+        ));
+        assert_eq!(pb.position(), 0);
+        assert!(matches!(
+            Pin::new(&mut writer).poll_write_vectored(&mut cx, &bufs),
+            Poll::Ready(Ok(4))
+        ));
+        assert_eq!(pb.position(), 4);
     }
 
     #[test]
