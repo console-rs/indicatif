@@ -13,6 +13,9 @@ where
     Self: Sized + ParallelIterator,
 {
     /// Wrap an iterator with a custom progress bar.
+    ///
+    /// Parallel iteration does not finish the bar. If you keep a clone, finish
+    /// it explicitly or let the last handle drop to run the configured finish.
     fn progress_with(self, progress: ProgressBar) -> ProgressBarIter<Self>;
 
     /// Wrap an iterator with an explicit element count.
@@ -371,7 +374,7 @@ mod test {
     }
 
     #[test]
-    fn producer_preserves_explicit_finish_at_exhaustion() {
+    fn producer_preserves_explicit_abandon() {
         struct Check(ProgressBar);
         impl ProducerCallback<u32> for Check {
             type Output = ();
@@ -394,7 +397,7 @@ mod test {
         }
         let progress =
             ProgressBar::hidden().with_finish(ProgressFinish::WithMessage("done".into()));
-        progress.set_length(8);
+        progress.set_length(4);
         (0u32..4)
             .into_par_iter()
             .progress_with(progress.clone())
