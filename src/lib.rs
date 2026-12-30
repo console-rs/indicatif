@@ -280,6 +280,7 @@
 //!
 //! If the list above does not contain the value you need, consider creating a custom
 //! [`ProgressTracker`][crate::style::ProgressTracker] implementation.
+//! Use [`ProgressStyle::with_width_aware_key`] when a custom key needs the line's remaining width.
 //!
 //! The design of the progress bar can be altered with the integrated
 //! template functionality.  The template can be set by changing a
