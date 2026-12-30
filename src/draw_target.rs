@@ -519,7 +519,17 @@ impl DrawState {
             return Ok(());
         }
 
-        if !self.lines.is_empty() && self.move_cursor {
+        let term_width = term.width() as usize;
+
+        // Here we calculate the terminal vertical real estate that the state requires
+        let full_height = self.visual_line_count(.., term_width);
+
+        // Moving the cursor only replaces what the new lines cover. If there is nothing to move
+        // over, or the new content is shorter than before, clear the previous lines instead.
+        let move_cursor =
+            self.move_cursor && *bar_count > VisualLines::default() && full_height >= *bar_count;
+
+        if move_cursor {
             // Move up to first line (assuming the last line doesn't contain a '\n') and then move to then front of the line
             term.move_cursor_up(bar_count.as_usize().saturating_sub(1))?;
             term.write_str("\r")?;
@@ -535,11 +545,6 @@ impl DrawState {
             }
             term.move_cursor_up(n.saturating_sub(1))?;
         }
-
-        let term_width = term.width() as usize;
-
-        // Here we calculate the terminal vertical real estate that the state requires
-        let full_height = self.visual_line_count(.., term_width);
 
         let shift = match self.alignment {
             // If we align to the bottom and the new height is less than before, clear the lines
@@ -573,13 +578,13 @@ impl DrawState {
                 real_height += metrics.height;
             }
 
-            if last_line_width.is_some() && !self.move_cursor {
+            if last_line_width.is_some() && !move_cursor {
                 term.write_line("")?;
             }
 
             term.write_str(line.as_ref())?;
 
-            if self.move_cursor {
+            if move_cursor {
                 // In move_cursor mode lines are updated without clearing first, so pad every
                 // line to clear trailing characters from longer previous draws (#790).
                 write_line_filler(term, term_width, metrics.last_line_width)?;
@@ -588,7 +593,7 @@ impl DrawState {
             last_line_width = Some(metrics.last_line_width);
         }
 
-        if !self.move_cursor {
+        if !move_cursor {
             if let Some(last_line_width) = last_line_width {
                 // For the last line of the output, keep the cursor on the right terminal
                 // side so that next user writes/prints will happen on the next line
