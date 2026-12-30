@@ -407,6 +407,8 @@ impl MultiState {
             .map(|(d, width)| d.visual_line_count(.., width))
             .unwrap_or_default();
 
+        let on_screen = self.draw_target.has_lines();
+
         // Track the total number of zombie lines on the screen
         self.zombie_lines_count = self.zombie_lines_count.saturating_add(line_count);
 
@@ -415,6 +417,13 @@ impl MultiState {
             .adjust_last_line_count(LineAdjust::Keep(line_count));
 
         self.remove_idx(index);
+
+        // Bars below it may have finished earlier, so draw once more to reap those as well, unless
+        // the screen was cleared.
+        let next = self.ordering.first().map(|&index| &self.members[index]);
+        if on_screen && next.is_some_and(|member| member.is_zombie) {
+            let _ = self.draw(true, None, Instant::now());
+        }
     }
 
     pub(crate) fn draw(
@@ -488,9 +497,18 @@ impl MultiState {
         // Add lines from `ProgressBar::println` call.
         draw_state.lines.append(&mut self.orphan_lines);
 
-        for index in &self.ordering {
-            let member = &self.members[*index];
-            if let Some(state) = &member.draw_state {
+        for (i, index) in self.ordering.iter().enumerate() {
+            let Some(state) = &self.members[*index].draw_state else {
+                continue;
+            };
+
+            if extra_lines.is_none() && i < reap_indices.len() {
+                // This is the last time these lines are drawn, so write them as text: unlike bars,
+                // text is not cut off at the terminal height and is not cleared by the next draw.
+                draw_state
+                    .lines
+                    .extend(state.lines.iter().map(LineType::to_text));
+            } else {
                 draw_state.lines.extend_from_slice(&state.lines[..]);
             }
         }
@@ -500,13 +518,6 @@ impl MultiState {
 
         for index in reap_indices {
             self.remove_idx(index);
-        }
-
-        // The zombie lines were drawn for the last time, so make `DrawTarget` forget about them
-        // so they aren't cleared on next draw.
-        if extra_lines.is_none() {
-            self.draw_target
-                .adjust_last_line_count(LineAdjust::Keep(adjust));
         }
 
         drawable
