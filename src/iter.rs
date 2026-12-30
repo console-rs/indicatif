@@ -339,6 +339,26 @@ impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for ProgressBarIter
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.it).poll_shutdown(cx)
     }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.it)
+            .poll_write_vectored(cx, bufs)
+            .map(|res| {
+                res.inspect(|&inc| {
+                    let pos = self.progress.position();
+                    let new = self.seek_max.update_seq(pos, inc as u64);
+                    self.progress.set_position(new);
+                })
+            })
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.it.is_write_vectored()
+    }
 }
 
 #[cfg(feature = "tokio")]
