@@ -870,6 +870,23 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_reader_tracks_position_after_rewind() {
+        use std::io::{Cursor, Read, Seek, SeekFrom};
+
+        let pb = ProgressBar::hidden();
+        pb.set_length(400);
+        let mut reader = pb.wrap_read(Cursor::new([0; 400]));
+        reader.seek(SeekFrom::End(0)).unwrap();
+        reader.rewind().unwrap();
+
+        for _ in 0..100 {
+            reader.read_exact(&mut [0; 4]).unwrap();
+        }
+        assert_eq!(reader.stream_position().unwrap(), 400);
+        assert_eq!(pb.position(), 400);
+    }
+
+    #[test]
     fn it_can_wrap_a_writer() {
         let bytes = b"implementation of io::Read";
         let mut reader = &bytes[..];
