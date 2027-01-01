@@ -228,11 +228,12 @@ pub(crate) struct SeekMax<const RESET: u8 = 5, const HISTORY: usize = 10> {
 
 impl<const RESET: u8, const HISTORY: usize> SeekMax<RESET, HISTORY> {
     fn update_seq(&mut self, prev_pos: u64, delta: u64) -> u64 {
-        let new_pos = prev_pos + delta;
         let Some((buf, seq)) = &mut self.buf else {
-            return new_pos;
+            return prev_pos + delta;
         };
 
+        // After a backward seek, the displayed maximum can be ahead of the stream.
+        let new_pos = buf.last() + delta;
         *seq += 1;
         if *seq >= RESET {
             self.buf = None;
@@ -295,6 +296,10 @@ impl<const HISTORY: usize> MaxRingBuf<HISTORY> {
         }
 
         self.head = (self.head + 1) % (self.history.len() as u8);
+    }
+
+    fn last(&self) -> u64 {
+        self.history[(usize::from(self.head) + HISTORY - 1) % HISTORY]
     }
 
     fn max(&self) -> u64 {
